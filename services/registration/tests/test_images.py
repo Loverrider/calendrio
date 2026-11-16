@@ -50,3 +50,16 @@ def test_image_registration_cancellation_propagates():
         raise InterruptedError("cancelled")
     with pytest.raises(InterruptedError):
         register_images(image(), image(), check_cancel=cancel)
+
+
+def test_initial_pose_with_rotation_uses_the_correct_center_and_inverse():
+    fixed = image()
+    angle = np.deg2rad(8)
+    c, s = np.cos(angle), np.sin(angle)
+    pose = np.array([[c,-s,0,5], [s,c,0,-3], [0,0,1,4], [0,0,0,1]], float)
+    moving = transform_image_geometry(fixed, pose)
+    result = register_images(fixed, moving, initial=np.linalg.inv(pose))
+    indices = [(14, 17, 19), (27, 31, 12)]
+    mapped = apply_transform([moving.TransformIndexToPhysicalPoint(index) for index in indices], result.matrix)
+    expected = [fixed.TransformIndexToPhysicalPoint(index) for index in indices]
+    np.testing.assert_allclose(mapped, expected, atol=1.0)
