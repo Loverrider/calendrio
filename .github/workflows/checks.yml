@@ -37,7 +37,7 @@ jobs:
       - name: Refresh vulnerable development dependencies
         run: |
           cd apps/web
-          npm install --package-lock-only --save-dev --save-exact vite@6.4.5 vitest@3.2.7
+          npm install --package-lock-only --save-dev --save-exact vite@7.3.7 vitest@5.1.0 @vitejs/plugin-react@5
           node -e 'const fs=require("fs"); for (const p of ["package.json","package-lock.json"]) process.stdout.write("FDT_DEPENDENCY_FILE "+JSON.stringify({path:p,content:fs.readFileSync(p,"utf8")})+"\\n");'
           npm audit --audit-level=moderate
       - name: Bootstrap
