@@ -46,7 +46,7 @@ const { ROOT, startServer, nonBackgroundFraction } = require('./lib.js');
     const child = await page.locator('.page-head code').innerText();
     assert.notEqual(child, parent);
     assert.match(await test('registration-result').innerText(), /ESTIMATED alignment/);
-    const tre = /Validation landmark TRE: ([\\d.eE+\\-]+) mm/.exec(await test('registration-result').innerText());
+    const tre = /Validation landmark TRE: ([0-9.eE+-]+) mm/.exec(await test('registration-result').innerText());
     assert.ok(tre && Number(tre[1]) < 1e-6, 'independent validation TRE must recover the known synthetic motion');
     assert.equal(await test('registration-error').count(), 0);
     await test('open-workspace').click();

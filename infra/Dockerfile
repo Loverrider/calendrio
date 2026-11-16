@@ -1,4 +1,4 @@
-# UNTESTED in the authoring sandbox (no docker daemon was available). Build context = repository root:
+# CI checks image build, container health and static serving. Build context = repository root:
 #   docker build -f infra/Dockerfile -t fdt .
 # Research prototype, NOT a medical device. Synthetic/demo use only; no encryption at rest, no authentication
 # beyond an optional shared bearer token.

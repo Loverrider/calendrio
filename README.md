@@ -4,13 +4,13 @@
 SYNTHETIC head phantom.** See [docs/STATUS.md](docs/STATUS.md) for exactly what exists and what does not.
 
 Upload imaging (DICOM series / NIfTI / NRRD / MetaImage / meshes) -> anatomical layers with provenance and data status
-(MEASURED / SEGMENTED / ESTIMATED / MISSING) -> 3D multi-layer viewer -> one simulated procedure (genioplasty, finite-element
+(MEASURED / SEGMENTED / ESTIMATED / MISSING) -> 3D multi-layer viewer -> rigid multimodal registration -> one simulated procedure (genioplasty, finite-element
 soft-tissue response, always labelled ESTIMATED) with a material-parameter ensemble map.
 
 ## Quick start
 
 ```bash
-scripts/bootstrap.sh                          # uv venv + pinned deps + editable packages + web build (needs uv, node)
+scripts/bootstrap.sh                          # uv venv + pinned deps + editable packages + web build (needs uv, Node 22.12+)
 .venv/bin/python scripts/make_demo_data.py    # SYNTHETIC data in data/demo/ (DICOM zip, NIfTI, label NIfTI + sidecar)
 scripts/run_demo.sh                           # http://127.0.0.1:8000  (API docs: /api/docs)
 ```
@@ -30,7 +30,7 @@ Open the page, upload `data/demo/phantom_ct_dicom.zip`, open the workspace, run 
  fdt_schema (pydantic contract)   fdt_validation (metrics)   docs/ARCHITECTURE.md (binding contract)
 ```
 
-Packages: `packages/anatomical-schema`, `services/{ingestion,anatomical-reconstruction,biomechanics,surgical-planning,validation,api}`,
+Packages: `packages/anatomical-schema`, `services/{ingestion,anatomical-reconstruction,registration,biomechanics,surgical-planning,validation,api}`,
 `apps/web`. Contract and storage layout: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Tests, demo, validation
@@ -38,9 +38,12 @@ Packages: `packages/anatomical-schema`, `services/{ingestion,anatomical-reconstr
 ```bash
 .venv/bin/python -m pytest packages services -q     # all python packages incl. the API
 (cd apps/web && npm run typecheck && npm test -- --run && npm run build)
+npm install --prefix tests/e2e --no-package-lock   # pinned browser-test dependency
+(cd tests/e2e && npx playwright install --with-deps chromium)
 node tests/e2e/run.js                               # real browser (Playwright/Chromium) against the real stack
 .venv/bin/python scripts/validate_synthetic.py      # writes docs/validation/synthetic_report.{json,md}
-bash scripts/run_all_tests.sh                       # everything above
+node tests/e2e/registration.js                     # protected registration + derived viewer
+bash scripts/run_all_tests.sh                       # all test suites
 ```
 
 ## Configuration (environment)
@@ -55,7 +58,21 @@ guard, 90000 linear / one third for neo-Hookean), `FDT_API_TOKEN` (optional shar
 * Simulations are rejected (never silently coarsened) when the estimated free dofs exceed the limit: raise `target_edge_mm`.
 * The mesh is cropped to a sphere of `roi_radius + 60 mm` around the osteotomy with the artificial cut held fixed (warning in every result).
 * Security: no encryption at rest, no user accounts, one optional shared token; `DELETE` is plain filesystem deletion.
-* Docker files in `infra/` are **untested** (no docker daemon in the authoring sandbox).
+* CI builds the Docker image, checks container health and verifies that it serves the web app.
+
+## Registration and access
+
+Upload two sources together and open **Multimodal registration** in the study overview. Choose a fixed
+reference and a moving source, then paired landmarks, surface ICP, or intensity registration (CT/MR).
+A successful job opens a new registered study; use **Open parent study** to compare with the original.
+Transforms and quality metrics are recorded in the manifest. Alignment is always ESTIMATED.
+
+The header's **API access** control accepts the optional server bearer token; the token stays in page memory
+and is excluded from session exports. See [docs/REGISTRATION.md](docs/REGISTRATION.md) for coordinates,
+landmark JSON, API examples, limits and provenance.
+
+GitHub Actions runs Python/web/browser tests, synthetic validation, a dependency audit and container checks.
+All measurements remain synthetic; independent patient-data and clinical validation are still absent.
 
 ## Screenshots (synthetic phantom)
 

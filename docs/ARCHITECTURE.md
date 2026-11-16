@@ -10,6 +10,7 @@ apps/web/                              React + TypeScript + Three.js (Vite)
 packages/anatomical-schema/            python pkg  fdt_schema          (pydantic models, enums)
 services/ingestion/                    python pkg  fdt_ingestion       (format parsers, QC)
 services/anatomical-reconstruction/    python pkg  fdt_reconstruction  (volume -> layers/meshes)
+services/registration/                 python pkg  fdt_registration    (rigid landmarks / ICP / image registration)
 services/biomechanics/                 python pkg  fdt_biomechanics    (FEM, mesh quality)
 services/surgical-planning/            python pkg  fdt_planning        (procedure models)
 services/validation/                   python pkg  fdt_validation      (metrics)
@@ -82,7 +83,7 @@ A JSON without `fdt_sidecar` is stored as opaque metadata (kind `METADATA`).
 {"schema_version": "0.1", "engine_version": "0.1.0", "study_id": "uuid", "created_at": "ISO",
  "sources": [SourceRecord], "layers": [Layer],
  "qc": {"issues": [{"severity": "WARNING", "code": "ANISOTROPIC_VOXELS", "message": "…", "source_id": null, "layer_id": null}]},
- "simulations": [SimulationSummary]}
+ "simulations": [SimulationSummary], "registrations": [RegistrationSummary]}
 ```
 
 ## 4. Python interfaces between packages
@@ -207,7 +208,7 @@ Errors: JSON `{"detail": "message"}` with proper 4xx/5xx codes. CORS only for th
   `target_edge_mm`; the mesh is never coarsened silently.
 * Defaults response additionally carries `rationale`; the plan has no `basis` key (it is in the top-level `basis`).
 * `FDT_API_TOKEN` (optional): every `/api` route except `/health` then requires `Authorization: Bearer <token>` (401). One shared token,
-  NOT user authentication; the bundled web UI cannot send it.
+  NOT user authentication. The web header's API access control sends it on JSON, mesh and multipart requests; it stays in memory and is excluded from session exports.
 * Security headers on all responses; audit log JSON lines in `<study>/audit.log` and the global `<data>/audit.log` (the global log
   survives study deletion). `DELETE` is filesystem deletion, not cryptographic erase. No encryption at rest, no multi-user isolation.
 * If `apps/web/dist` (or `FDT_WEB_DIST`) exists it is served at `/` with SPA fallback; OpenAPI docs at `/api/docs`.
@@ -217,6 +218,35 @@ Storage (filesystem, `FDT_DATA_DIR`, default `./data`):
 the original relative path is kept in `study.json` -> `files`; re-verified against the sha256 prefix at the start of every ingestion),
 `…/study.json`, `…/manifest.json`, `…/layers/*.glb`, `…/labels/*.nii.gz`, `…/simulations/<simulation_id>/{summary.json,layers/*.glb}`,
 `…/audit.log` (JSON lines); `jobs/<job_id>.json` (job records) and `audit.log` (global) directly under `FDT_DATA_DIR`.
+
+## 5.1 Rigid registration extension
+
+`fdt_registration` adds landmark fitting, trimmed surface ICP and SimpleITK intensity registration.
+Every returned 4x4 transform actively maps moving -> fixed **LPS mm**, with determinant +1 and no scale.
+The SimpleITK sampling transform (fixed -> moving) is inverted explicitly.
+
+`POST /studies/{study_id}/registrations` -> `202 {"derived_study_id", "job_id"}`.
+Request, metrics, limits and the Python-facing algorithm behaviour: [REGISTRATION.md](REGISTRATION.md).
+
+`JobOut.kind` additionally accepts `registration`. Registration jobs use the simulation worker pool.
+The result is a new study published atomically after successful export. No parent artifact is changed.
+Its originals are independent, read-only byte copies. The derived study has new layer ids, transformed
+moving-source meshes/label-grid geometry and a SHA-256 provenance step; simulations remain on the parent.
+
+`StudyManifest.registrations` is an optional/backwards-compatible list (default empty) of
+`RegistrationSummary`: registration id, parent study id, fixed/moving source ids, method,
+`matrix_moving_to_fixed_lps`, iterations, metrics, input SHA-256 hashes, moved layer ids,
+`data_status: "ESTIMATED"`, warnings, timestamp and engine version.
+Successive transforms compose; previous registration records refer to the current derived layer ids.
+
+A layer's acquisition/segmentation status describes source anatomy; the registration transform is
+independently labelled ESTIMATED in its provenance, notes, manifest record and UI. FRE, trimmed
+nearest-neighbour residual and independently supplied validation TRE are distinct quantities.
+TRE is null without validation points. Failed/cancelled jobs publish no derived study.
+
+For registered label grids, origin/direction change rigidly without resampling voxel values.
+The latest provenance step containing label-volume information is authoritative for downstream planning.
+The parent study retains the previous label artifact and its original provenance.
 
 ## 6. Non-negotiables enforced in code
 

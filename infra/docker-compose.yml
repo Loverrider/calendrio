@@ -1,4 +1,4 @@
-# UNTESTED (no docker daemon in the authoring sandbox). From the repository root:
+# CI validates this configuration and checks the image build/startup. From the repository root:
 #   docker compose -f infra/docker-compose.yml up --build
 # Binds to localhost only. Research prototype: do not expose to a network, do not load patient data.
 services:
@@ -17,7 +17,7 @@ services:
       FDT_WORKERS: "1"            # simulation worker threads (BLAS oversubscription otherwise)
       FDT_MAX_UPLOAD_MB: "4096"
       FDT_MAX_DOFS: "90000"       # linear limit; neo-Hookean gets one third
-      # FDT_API_TOKEN: "change-me"  # optional shared bearer token (the bundled web UI cannot send it)
+      # FDT_API_TOKEN: "change-me"  # optional shared bearer token (set it in the web header's API access control)
       # FDT_CORS_ORIGIN: "http://localhost:5173"
     restart: unless-stopped
 volumes:
