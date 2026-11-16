@@ -11,7 +11,7 @@ from fdt_ingestion.synthetic import (make_head_phantom, make_icosphere, make_tet
                                      write_dicom_seg, write_glb_scene, write_mesh, write_nifti, write_tet_mesh,
                                      write_vtp)
 
-from conftest import codes
+from ingest_helpers import codes
 
 
 def _canon(v):

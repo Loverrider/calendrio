@@ -325,7 +325,7 @@ def make_tet_cube(size: float = 10.0, n: int = 2):
             for i in range(n):
                 c = [idx(i, j, k), idx(i + 1, j, k), idx(i + 1, j + 1, k), idx(i, j + 1, k),
                      idx(i, j, k + 1), idx(i + 1, j, k + 1), idx(i + 1, j + 1, k + 1), idx(i, j + 1, k + 1)]
-                for t in ((0, 1, 3, 4), (1, 2, 3, 6), (1, 3, 4, 6), (1, 4, 5, 6), (3, 4, 6, 7), (1, 2, 6, 3)):
+                for t in ((0, 1, 2, 6), (0, 2, 3, 6), (0, 3, 7, 6), (0, 7, 4, 6), (0, 4, 5, 6), (0, 5, 1, 6)):  # Kuhn, conforming
                     tets.append([c[a] for a in t])
     return pts, np.array(tets, dtype=np.int64)
 

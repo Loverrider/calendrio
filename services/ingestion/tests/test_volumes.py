@@ -8,7 +8,7 @@ from fdt_ingestion import ingest_paths
 from fdt_ingestion.synthetic import (Geometry, rotation_direction, write_dicom_series, write_mha, write_nifti,
                                      write_nrrd)
 
-from conftest import assert_mapping, codes
+from ingest_helpers import assert_mapping, codes
 
 
 def _write(kind, vol, geom, d):

@@ -281,7 +281,7 @@ class _Reconstructor:
         rec = self.result.source(sid)
         d = m.declared or {}
         sha = [rec.sha256]
-        frame = (rec.frame_declared.value if hasattr(rec.frame_declared, "value") else rec.frame_declared) or "LPS"
+        frame = rec.frame_declared or "LPS"
         notes = []
         F = np.diag([-1.0, -1.0, 1.0, 1.0]) if frame == "RAS" else np.eye(4)
         S = np.diag([m.unit_scale_applied] * 3 + [1.0])
@@ -306,8 +306,8 @@ class _Reconstructor:
         cls = AnatomicalClass(cls_raw) if cls_raw in _VALID_CLASS else AnatomicalClass(
             seg.classify_name(structure, name, rec.filename))
         verts = (m.vertices @ F[:3, :3].T)
-        params = {"frame_declared": rec.frame_declared.value if rec.frame_declared else None,
-                  "frame_used": frame, "unit_declared": rec.unit_declared.value if rec.unit_declared else None,
+        params = {"frame_declared": rec.frame_declared,
+                  "frame_used": frame, "unit_declared": rec.unit_declared,
                   "unit_scale_applied_by_ingestion": m.unit_scale_applied,
                   "axis_flip": "x,y negated (RAS->LPS)" if frame == "RAS" else "none"}
         if rec.frame_declared is None:
