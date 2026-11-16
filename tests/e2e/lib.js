@@ -31,12 +31,13 @@ async function waitHealth(base, timeoutMs = 60000) {
 }
 
 /** Start uvicorn serving apps/web/dist with a temporary data dir. */
-async function startServer() {
+async function startServer(extraEnv = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdt-e2e-'));
   const port = await freePort();
   const py = path.join(ROOT, '.venv', 'bin', 'python');
   const env = { ...process.env, FDT_DATA_DIR: dataDir, FDT_WEB_DIST: path.join(ROOT, 'apps', 'web', 'dist') };
   delete env.FDT_API_TOKEN;
+  Object.assign(env, extraEnv);
   const proc = spawn(py, ['-m', 'uvicorn', 'fdt_api.app:app', '--host', '127.0.0.1', '--port', String(port), '--log-level', 'warning'], {
     cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'],
   });

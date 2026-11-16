@@ -1,5 +1,7 @@
 import type {
   CreateSimulationResponse,
+  CreateRegistrationResponse,
+  RegistrationRequest,
   CreateStudyResponse,
   GenioplastyDefaults,
   HealthResponse,
@@ -10,6 +12,10 @@ import type {
   StudyManifest,
 } from './types';
 import { TERMINAL_JOB_STATUSES } from './types';
+
+// Kept only in memory; never exported with sessions or stored in localStorage.
+let apiToken = '';
+export function setApiToken(token: string): void { apiToken = token.trim(); }
 
 export const DEFAULT_API_BASE = '/api/v1';
 
@@ -68,6 +74,7 @@ export interface RequestOptions {
 }
 
 export interface ClientOptions {
+  token?: () => string;
   baseUrl?: string;
   fetch?: typeof fetch;
   /** Injectable for tests; defaults to window.XMLHttpRequest (used only for upload progress). */
@@ -120,6 +127,7 @@ export function createApiClient(options: ClientOptions = {}) {
 
   const url = (path: string) => `${baseUrl}${path}`;
   const enc = encodeURIComponent;
+  const token = () => options.token ? options.token() : apiToken;
 
   async function toError(res: Response): Promise<ApiError> {
     let detail: unknown;
@@ -137,7 +145,9 @@ export function createApiClient(options: ClientOptions = {}) {
   async function send(path: string, init: RequestInit): Promise<Response> {
     let res: Response;
     try {
-      res = await doFetch(url(path), init);
+      const headers = new Headers(init.headers);
+      if (token()) headers.set('Authorization', `Bearer ${token()}`);
+      res = await doFetch(url(path), { ...init, headers });
     } catch (e) {
       if (isAbortError(e)) throw e;
       throw new ApiError(0, `Network error: ${e instanceof Error ? e.message : String(e)}`);
@@ -156,6 +166,7 @@ export function createApiClient(options: ClientOptions = {}) {
       const xhr = options.xhrFactory ? options.xhrFactory() : new XMLHttpRequest();
       xhr.open('POST', url('/studies'));
       xhr.setRequestHeader('Accept', 'application/json');
+      if (token()) xhr.setRequestHeader('Authorization', `Bearer ${token()}`);
       xhr.upload.onprogress = (ev: ProgressEvent) => {
         if (ev.lengthComputable && ev.total > 0) opts.onProgress?.(ev.loaded / ev.total);
       };
@@ -234,6 +245,12 @@ export function createApiClient(options: ClientOptions = {}) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: o.signal,
+      }),
+
+    createRegistration: (studyId: string, body: RegistrationRequest, o: RequestOptions = {}) =>
+      json<CreateRegistrationResponse>(`/studies/${enc(studyId)}/registrations`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), signal: o.signal,
       }),
 
     getSimulation: (studyId: string, simulationId: string, o: RequestOptions = {}) =>

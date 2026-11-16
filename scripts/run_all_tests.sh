@@ -10,4 +10,5 @@ echo "== web: typecheck / unit tests / build =="
 echo "== demo data + e2e (real stack, headless Chromium) =="
 .venv/bin/python scripts/make_demo_data.py >/dev/null
 node tests/e2e/run.js
+node tests/e2e/registration.js
 echo "ALL TESTS PASSED"

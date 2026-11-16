@@ -178,6 +178,7 @@ export interface StudyManifest {
   layers: Layer[];
   qc: { issues: QCIssue[] };
   simulations: SimulationSummary[];
+  registrations?: RegistrationSummary[];
 }
 
 // ---- HTTP API (section 5) ----
@@ -201,7 +202,7 @@ export interface StudyListItem {
 }
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-export type JobKind = 'ingestion' | 'simulation';
+export type JobKind = 'ingestion' | 'simulation' | 'registration';
 
 export interface Job {
   job_id: string;
@@ -232,5 +233,38 @@ export interface SimulationRequest {
 
 export interface CreateSimulationResponse {
   simulation_id: string;
+  job_id: string;
+}
+
+export type RegistrationMethod = 'landmarks' | 'surface_icp' | 'mutual_information';
+
+export interface RegistrationRequest {
+  method: RegistrationMethod;
+  fixed_source_id: string;
+  moving_source_id: string;
+  fixed_layer_id?: string;
+  moving_layer_id?: string;
+  fixed_landmarks_mm?: Vec3[];
+  moving_landmarks_mm?: Vec3[];
+  validation_fixed_mm?: Vec3[];
+  validation_moving_mm?: Vec3[];
+  max_rms_mm?: number;
+}
+
+export interface RegistrationSummary {
+  registration_id: string;
+  parent_study_id: string;
+  fixed_source_id: string;
+  moving_source_id: string;
+  method: RegistrationMethod;
+  matrix_moving_to_fixed_lps: number[][];
+  metrics: Record<string, unknown>;
+  iterations: number;
+  data_status: 'ESTIMATED';
+  warnings: string[];
+}
+
+export interface CreateRegistrationResponse {
+  derived_study_id: string;
   job_id: string;
 }

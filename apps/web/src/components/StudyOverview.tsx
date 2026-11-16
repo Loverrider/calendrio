@@ -3,6 +3,7 @@ import { CLASS_LABEL, CLASS_ORDER } from '../core/colors';
 import { fmtDate, fmtNum, fmtVec, formatBytes, shortSha } from '../core/format';
 import { closeStudy } from '../store/actions';
 import { useStudyStore } from '../store/studyStore';
+import { RegistrationPanel } from './RegistrationPanel';
 import { StatusBadge } from './StatusBadge';
 
 const SEVERITIES: Severity[] = ['ERROR', 'WARNING', 'INFO'];
@@ -89,6 +90,8 @@ export function StudyOverview() {
           </div>
         )}
       </section>
+
+      <RegistrationPanel key={m.study_id} manifest={m} />
 
       <section className="panel">
         <h2>Layers ({m.layers.length})</h2>

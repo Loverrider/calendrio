@@ -1,5 +1,6 @@
 import { Component, useEffect, useState, type ReactNode } from 'react';
 import { api } from './api/client';
+import { ApiAccess } from './components/ApiAccess';
 import { Intake } from './components/Intake';
 import { StudyOverview } from './components/StudyOverview';
 import { Workspace } from './components/Workspace';
@@ -45,6 +46,7 @@ function Health() {
 }
 
 export function App() {
+  const [connectionVersion, setConnectionVersion] = useState(0);
   const screen = useStudyStore((s) => s.screen);
   const manifest = useStudyStore((s) => s.manifest);
   const setScreen = useStudyStore((s) => s.setScreen);
@@ -67,9 +69,10 @@ export function App() {
           </button>
         </nav>
         <span className="spacer" />
+        <ApiAccess onApply={() => { closeStudy(); setConnectionVersion((v) => v + 1); }} />
         <Health />
       </header>
-      <Boundary>
+      <Boundary key={connectionVersion}>
         {screen === 'intake' && <Intake />}
         {screen === 'overview' && <StudyOverview />}
         {screen === 'workspace' && <Workspace />}
