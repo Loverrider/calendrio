@@ -1,8 +1,6 @@
-import hashlib
 import json
 
 import numpy as np
-import pytest
 import SimpleITK as sitk
 
 from conftest import ingest, make_client, wait_job
@@ -131,4 +129,23 @@ def test_registered_label_grid_keeps_values_and_updates_provenance(tmp_path, pha
     np.testing.assert_array_equal(sitk.GetArrayFromImage(a), sitk.GetArrayFromImage(b))
     np.testing.assert_allclose(b.GetOrigin(), np.array(a.GetOrigin()) - SHIFT)
     assert new.provenance[-1].params["label_volume_sha256"] == sha256_file(store.study_dir(child_id) / relative)
-    assert old.provenance[-1].params["label_volume_sha256"] == sha256_file(store.study_dir(sid) / relative)
+    original_label_step = next(step for step in reversed(old.provenance) if "label_volume_sha256" in step.params)
+    assert original_label_step.params["label_volume_sha256"] == sha256_file(store.study_dir(sid) / relative)
+
+
+def test_repeated_registration_keeps_current_layer_ids_and_composes_transforms(tmp_path):
+    client, sid, _, body, _ = mesh_study(tmp_path)
+    first = client.post(f"/api/v1/studies/{sid}/registrations", json=body).json()
+    assert wait_job(client, first["job_id"])["status"] == "succeeded"
+    child = first["derived_study_id"]
+    body["moving_landmarks_mm"] = body["fixed_landmarks_mm"]
+    second = client.post(f"/api/v1/studies/{child}/registrations", json=body).json()
+    assert wait_job(client, second["job_id"])["status"] == "succeeded"
+    result = client.app.state.store.read_manifest(second["derived_study_id"])
+    ids = {layer.id for layer in result.layers}
+    assert len(result.registrations) == 2
+    for registration in result.registrations:
+        assert set(registration.moved_layer_ids).issubset(ids)
+    from fdt_api.registration import _accumulated_transform
+    matrix = _accumulated_transform(result, body["moving_source_id"])
+    np.testing.assert_allclose(matrix[:3, 3], -SHIFT, atol=1e-6)

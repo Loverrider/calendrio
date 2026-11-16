@@ -230,6 +230,8 @@ def _copy_and_transform(ctx, store, parent, child_id, result, fixed, moving, out
     for issue in child.qc.issues:
         if issue.layer_id in id_map:
             issue.layer_id = id_map[issue.layer_id]
+    for previous in child.registrations:
+        previous.moved_layer_ids = [id_map[x] for x in previous.moved_layer_ids if x in id_map]
     child.registrations.append(record)
     child.qc.issues.append(QCIssue(severity="WARNING", code="REGISTRATION_ESTIMATED",
                                    message="; ".join(record.warnings), source_id=moving.id))
