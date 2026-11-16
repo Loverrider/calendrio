@@ -22,7 +22,7 @@ RUN pip install -r requirements.txt
 COPY packages/ ./packages/
 COPY services/ ./services/
 RUN for d in packages/anatomical-schema services/ingestion services/anatomical-reconstruction \
-             services/biomechanics services/surgical-planning services/validation services/api; do \
+             services/biomechanics services/surgical-planning services/validation services/registration services/api; do \
       pip install --no-deps "./$d"; \
     done
 COPY --from=web /src/apps/web/dist /app/web-dist
