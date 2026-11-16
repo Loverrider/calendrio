@@ -5,7 +5,7 @@ Nothing here is clinically validated.
 """
 from .ensemble import EnsembleResult, run_material_ensemble
 from .genioplasty import (
-    DefaultPlan, GenioplastyPlan, GenioplastyProcedure, GenioplastyProblem, ProcedureResult,
+    DEFAULT_DOMAIN_MARGIN_MM, DefaultPlan, compute_domain_crop, estimate_free_dofs, GenioplastyPlan, GenioplastyProcedure, GenioplastyProblem, ProcedureResult,
     default_genioplasty_plan, default_materials, prepare_genioplasty, simulate_genioplasty, solve_prepared,
 )
 from .procedures import (

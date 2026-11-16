@@ -32,7 +32,10 @@ export function NumField({ label, value, onChange, unit, step = 0.1, min, max, t
         type="number"
         inputMode="decimal"
         value={text}
-        step={step}
+        // 'any': server-provided values (e.g. ROI radius 36.3519...) are not multiples of the nominal step, and a native
+        // step mismatch silently blocks form submission. `step` only documents the nominal increment.
+        step="any"
+        data-nominal-step={step}
         min={min}
         max={max}
         disabled={disabled}

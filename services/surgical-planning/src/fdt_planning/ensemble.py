@@ -8,7 +8,7 @@ import numpy as np
 from fdt_biomechanics import Material, SolverOptions, literature_bone, literature_soft_tissue
 from fdt_biomechanics.materials import SOFT_TISSUE_E_KPA, SOFT_TISSUE_NU
 
-from .genioplasty import GenioplastyPlan, prepare_genioplasty, solve_prepared
+from .genioplasty import DEFAULT_DOMAIN_MARGIN_MM, GenioplastyPlan, prepare_genioplasty, solve_prepared
 
 DEFAULT_E_CV = 0.5  # coefficient of variation of the log-normal Young's modulus
 DEFAULT_NU_RANGE = (0.35, 0.45)  # uniform; upper bound = solver Poisson cap (P1 volumetric locking)
@@ -50,6 +50,7 @@ def run_material_ensemble(
     labels_zyx, geometry, bone_label, soft_label, plan: GenioplastyPlan, surface_points, n_samples: int = 20,
     seed: int = 0, model: str = "neo_hookean", options: SolverOptions | None = None, target_edge_mm: float = 4.0,
     e_median_kpa: float = SOFT_TISSUE_E_KPA, e_cv: float = DEFAULT_E_CV, nu_range=DEFAULT_NU_RANGE,
+    domain_margin_mm=DEFAULT_DOMAIN_MARGIN_MM, problem=None, progress=None,
 ) -> EnsembleResult:
     """Sample the soft-tissue material and re-solve on one shared mesh (sequentially).
 
@@ -60,6 +61,11 @@ def run_material_ensemble(
     independent of E. The ensemble spread is therefore driven by nu (and, for the nonlinear model, weakly
     by nothing else). This is a limitation of the model, not a guarantee of low uncertainty: geometry, the
     bonded-tissue assumption, mesh and structural heterogeneity are NOT sampled.
+
+    ``domain_margin_mm`` is forwarded to :func:`prepare_genioplasty` (computational-domain crop). ``problem`` may be
+    an already prepared problem (then ``domain_margin_mm`` is ignored and no new mesh is built). ``progress`` is
+    called as ``progress(i, n_samples)`` before each sample; an exception raised there aborts the ensemble
+    (used for cooperative cancellation).
     """
     if n_samples < 1:
         raise ValueError("n_samples must be >= 1")
@@ -67,11 +73,15 @@ def run_material_ensemble(
     sigma = np.sqrt(np.log(1.0 + e_cv**2))
     E = rng.lognormal(mean=np.log(e_median_kpa), sigma=sigma, size=n_samples)
     nu = rng.uniform(nu_range[0], nu_range[1], size=n_samples)
-    problem = prepare_genioplasty(labels_zyx, geometry, bone_label, soft_label, plan, target_edge_mm)
+    if problem is None:
+        problem = prepare_genioplasty(labels_zyx, geometry, bone_label, soft_label, plan, target_edge_mm,
+                                      domain_margin_mm)
     pts = np.asarray(surface_points, float).reshape(-1, 3)
     mags, disps, conv, params = [], [], np.zeros(n_samples, bool), []
     inside = None
     for i in range(n_samples):
+        if progress is not None:
+            progress(i, n_samples)
         if model == "mooney_rivlin":
             mu = E[i] / (2 * (1 + nu[i]))
             soft = Material(model, {"c10_kpa": 0.8 * mu / 2, "c01_kpa": 0.2 * mu / 2, "poisson_ratio": nu[i]}, "LITERATURE",

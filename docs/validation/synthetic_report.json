@@ -1,0 +1,394 @@
+{
+ "disclaimer": "SYNTHETIC phantom only. Verifies software correctness; says nothing about clinical accuracy.",
+ "engine_version": "0.1.0",
+ "seed": 0,
+ "phantom": {
+  "shape_zyx": [
+   96,
+   112,
+   96
+  ],
+  "spacing_mm": [
+   1.5,
+   1.5,
+   1.5
+  ]
+ },
+ "python": "3.13.18",
+ "formats": {
+  "nifti": {
+   "label_metrics": {
+    "1": {
+     "name": "soft tissue (body minus bone)",
+     "dice": 1.0,
+     "hd95_mm": 0.0,
+     "hausdorff_mm": 0.0,
+     "assd_mm": 0.0,
+     "voxels_reconstructed": 323864,
+     "voxels_ground_truth": 323864
+    },
+    "2": {
+     "name": "bone (skull shell + mandible)",
+     "dice": 1.0,
+     "hd95_mm": 0.0,
+     "hausdorff_mm": 0.0,
+     "assd_mm": 0.0,
+     "voxels_reconstructed": 62200,
+     "voxels_ground_truth": 62200
+    }
+   },
+   "wall_time_s_not_reproducible": 0.33,
+   "qc_codes": [
+    "LAYER_CLASS_MISSING",
+    "MODALITY_ASSUMED_CT",
+    "MODALITY_UNKNOWN"
+   ]
+  },
+  "nrrd": {
+   "label_metrics": {
+    "1": {
+     "name": "soft tissue (body minus bone)",
+     "dice": 1.0,
+     "hd95_mm": 0.0,
+     "hausdorff_mm": 0.0,
+     "assd_mm": 0.0,
+     "voxels_reconstructed": 323864,
+     "voxels_ground_truth": 323864
+    },
+    "2": {
+     "name": "bone (skull shell + mandible)",
+     "dice": 1.0,
+     "hd95_mm": 0.0,
+     "hausdorff_mm": 0.0,
+     "assd_mm": 0.0,
+     "voxels_reconstructed": 62200,
+     "voxels_ground_truth": 62200
+    }
+   },
+   "wall_time_s_not_reproducible": 0.29,
+   "qc_codes": [
+    "LAYER_CLASS_MISSING",
+    "MODALITY_ASSUMED_CT",
+    "MODALITY_UNKNOWN"
+   ]
+  },
+  "metaimage": {
+   "label_metrics": {
+    "1": {
+     "name": "soft tissue (body minus bone)",
+     "dice": 1.0,
+     "hd95_mm": 0.0,
+     "hausdorff_mm": 0.0,
+     "assd_mm": 0.0,
+     "voxels_reconstructed": 323864,
+     "voxels_ground_truth": 323864
+    },
+    "2": {
+     "name": "bone (skull shell + mandible)",
+     "dice": 1.0,
+     "hd95_mm": 0.0,
+     "hausdorff_mm": 0.0,
+     "assd_mm": 0.0,
+     "voxels_reconstructed": 62200,
+     "voxels_ground_truth": 62200
+    }
+   },
+   "wall_time_s_not_reproducible": 0.3,
+   "qc_codes": [
+    "LAYER_CLASS_MISSING",
+    "MODALITY_ASSUMED_CT",
+    "MODALITY_UNKNOWN"
+   ]
+  },
+  "dicom_series": {
+   "label_metrics": {
+    "1": {
+     "name": "soft tissue (body minus bone)",
+     "dice": 1.0,
+     "hd95_mm": 0.0,
+     "hausdorff_mm": 0.0,
+     "assd_mm": 0.0,
+     "voxels_reconstructed": 323864,
+     "voxels_ground_truth": 323864
+    },
+    "2": {
+     "name": "bone (skull shell + mandible)",
+     "dice": 1.0,
+     "hd95_mm": 0.0,
+     "hausdorff_mm": 0.0,
+     "assd_mm": 0.0,
+     "voxels_reconstructed": 62200,
+     "voxels_ground_truth": 62200
+    }
+   },
+   "wall_time_s_not_reproducible": 0.47,
+   "qc_codes": [
+    "CBCT_NOT_DETECTED",
+    "LAYER_CLASS_MISSING"
+   ]
+  },
+  "nifti_partial_volume_3mm": {
+   "label_metrics": {
+    "1": {
+     "name": "soft tissue (body minus bone)",
+     "dice": 0.9663254861821904,
+     "hd95_mm": 3.0,
+     "hausdorff_mm": 4.242640687119285,
+     "assd_mm": 0.7406010212306086,
+     "voxels_reconstructed": 37774,
+     "voxels_ground_truth": 40386
+    },
+    "2": {
+     "name": "bone (skull shell + mandible)",
+     "dice": 0.9323190513480255,
+     "hd95_mm": 3.0,
+     "hausdorff_mm": 3.0,
+     "assd_mm": 0.6372233780972196,
+     "voxels_reconstructed": 9536,
+     "voxels_ground_truth": 8342
+    }
+   },
+   "wall_time_s_not_reproducible": 0.07,
+   "qc_codes": [
+    "LAYER_CLASS_MISSING",
+    "MODALITY_ASSUMED_CT",
+    "MODALITY_UNKNOWN"
+   ]
+  }
+ },
+ "surface_distance": {
+  "bone": {
+   "a_to_b": {
+    "mean": 0.26433852362354476,
+    "rms": 0.33358387395257283,
+    "median": 0.23149105197957148,
+    "p95": 0.631640537396829,
+    "max": 1.0388960819703932
+   },
+   "b_to_a": {
+    "mean": 0.2653806956584296,
+    "rms": 0.33446066275721403,
+    "median": 0.231720668324087,
+    "p95": 0.6371064007832086,
+    "max": 1.0390166647258576
+   },
+   "symmetric_mean": 0.26486624621741495,
+   "symmetric_rms": 0.33402813940523995,
+   "hausdorff": 1.0390166647258576,
+   "hd95": 0.634419570504356,
+   "method": "dense sampling + cKDTree",
+   "sampling_resolution_mm": 1.3275918047351754
+  },
+  "skin": {
+   "a_to_b": {
+    "mean": 0.25314700627856546,
+    "rms": 0.33176052096669917,
+    "median": 0.19419479370117188,
+    "p95": 0.6542959930006801,
+    "max": 1.02751243558855
+   },
+   "b_to_a": {
+    "mean": 0.25473838777608876,
+    "rms": 0.3333304707064755,
+    "median": 0.1943359375,
+    "p95": 0.6620568154241832,
+    "max": 1.0581705681402056
+   },
+   "symmetric_mean": 0.25395210439937294,
+   "symmetric_rms": 0.33255570282726443,
+   "hausdorff": 1.0581705681402056,
+   "hd95": 0.658347723023953,
+   "method": "dense sampling + cKDTree",
+   "sampling_resolution_mm": 1.5770859202973058
+  }
+ },
+ "genioplasty_default_plan": {
+  "plane_point_mm": [
+   2.5,
+   -46.84175257731959,
+   -0.2900000000000009
+  ],
+  "plane_normal": [
+   0.0,
+   0.0,
+   -1.0
+  ],
+  "translation_mm": [
+   0.0,
+   -5.0,
+   0.0
+  ],
+  "rotation_deg": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "roi_radius_mm": 36.35195941421686,
+  "basis": "HEURISTIC_UNREVIEWED"
+ },
+ "genioplasty_runs": {
+  "linear_4mm_cropped": {
+   "model": "linear",
+   "target_edge_mm": 4.0,
+   "domain_margin_mm": 60.0,
+   "converged": true,
+   "iterations": 1,
+   "final_residual": 1.6578475089683709e-15,
+   "n_nodes": 21934,
+   "n_tets": 115884,
+   "n_free_dofs": 47349,
+   "solver_wall_time_s_not_reproducible": 11.44,
+   "inverted_before": 0,
+   "inverted_after": 0,
+   "min_scaled_jacobian_before": 0.38052119532359524,
+   "min_detJ_after": 0.5741400051675178,
+   "edge_mm": {
+    "min": 3.0,
+    "mean": 5.064005541623624,
+    "max": 7.794228634059948
+   },
+   "mesh_quality_before": {
+    "n_tets": 115884,
+    "n_inverted": 0,
+    "n_degenerate": 0,
+    "min_volume": 4.5,
+    "total_volume": 1232975.25,
+    "min_scaled_jacobian": 0.38052119532359524,
+    "mean_scaled_jacobian": 0.49156245666239123,
+    "max_aspect_ratio": 1.8531332701986802,
+    "mean_aspect_ratio": 1.7791171864161974
+   },
+   "max_displacement_mm": 5.166816882088549,
+   "plan_translation_mm": 5.0,
+   "max_displacement_over_translation": 1.0333633764177097,
+   "n_points_outside_domain": 6464,
+   "domain": {
+    "margin_mm": 60.0,
+    "cut_faces": [
+     "y+",
+     "z+"
+    ],
+    "index_box_xyz": {
+     "lo": [
+      0,
+      0,
+      0
+     ],
+     "hi_exclusive": [
+      96,
+      95,
+      86
+     ]
+    },
+    "original_shape_zyx": [
+     96,
+     112,
+     96
+    ],
+    "cropped_shape_zyx": [
+     86,
+     95,
+     96
+    ],
+    "cropped_origin_mm": [
+     -68.75,
+     -90.75,
+     -31.25
+    ],
+    "extent_mm_xyz": [
+     144.0,
+     142.5,
+     129.0
+    ],
+    "n_artificially_fixed_nodes": 729
+   }
+  },
+  "neo_hookean_6mm_cropped": {
+   "model": "neo_hookean",
+   "target_edge_mm": 6.0,
+   "domain_margin_mm": 60.0,
+   "converged": true,
+   "iterations": 13,
+   "final_residual": 1.0924504960571756e-13,
+   "n_nodes": 7175,
+   "n_tets": 35736,
+   "n_free_dofs": 14079,
+   "solver_wall_time_s_not_reproducible": 8.44,
+   "inverted_before": 0,
+   "inverted_after": 0,
+   "min_scaled_jacobian_before": 0.4365641250653994,
+   "min_detJ_after": 0.7724089916657504,
+   "edge_mm": {
+    "min": 4.5,
+    "mean": 7.463771804384283,
+    "max": 10.392304845413264
+   },
+   "mesh_quality_before": {
+    "n_tets": 35736,
+    "n_inverted": 0,
+    "n_degenerate": 0,
+    "min_volume": 20.25,
+    "total_volume": 1235223.0,
+    "min_scaled_jacobian": 0.4365641250653994,
+    "mean_scaled_jacobian": 0.5636270594957973,
+    "max_aspect_ratio": 1.7853571071357126,
+    "mean_aspect_ratio": 1.7153768274076464
+   },
+   "max_displacement_mm": 5.000000000000001,
+   "plan_translation_mm": 5.0,
+   "max_displacement_over_translation": 1.0000000000000002,
+   "n_points_outside_domain": 6464,
+   "domain": {
+    "margin_mm": 60.0,
+    "cut_faces": [
+     "y+",
+     "z+"
+    ],
+    "index_box_xyz": {
+     "lo": [
+      0,
+      0,
+      0
+     ],
+     "hi_exclusive": [
+      96,
+      95,
+      86
+     ]
+    },
+    "original_shape_zyx": [
+     96,
+     112,
+     96
+    ],
+    "cropped_shape_zyx": [
+     86,
+     95,
+     96
+    ],
+    "cropped_origin_mm": [
+     -68.75,
+     -90.75,
+     -31.25
+    ],
+    "extent_mm_xyz": [
+     144.0,
+     142.5,
+     129.0
+    ],
+    "n_artificially_fixed_nodes": 365
+   }
+  },
+  "crop_vs_full_linear_6mm": {
+   "free_dofs_full": 15606,
+   "free_dofs_cropped": 14079,
+   "max_diff_all_skin_points_mm": 4.220669549554374,
+   "max_diff_within_roi_mm": 4.220669549554374,
+   "p95_diff_within_roi_mm": 0.4689042551505913,
+   "plan_translation_mm": 5.0,
+   "fraction_roi_points_diff_gt_1mm": 0.01464968152866242,
+   "n_roi_points": 3140,
+   "note": "cropped and full meshes use different cell lattices, so part of the difference is discretisation"
+  }
+ }
+}

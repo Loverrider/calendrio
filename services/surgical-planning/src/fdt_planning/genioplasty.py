@@ -190,12 +190,79 @@ class GenioplastyProblem:
     segment_centroid: np.ndarray
     matrix: np.ndarray
     quality_before: object
+    domain: Optional[dict] = None  # computational-domain crop record (None = whole volume meshed)
+    artificial_nodes: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
 
 
-def prepare_genioplasty(labels_zyx, geometry, bone_label, soft_label, plan: GenioplastyPlan, target_edge_mm=4.0):
+DEFAULT_DOMAIN_MARGIN_MM = 60.0
+
+
+def compute_domain_crop(shape_zyx, geo: VolumeGeometry, plan: GenioplastyPlan, margin_mm: float) -> dict:
+    """Axis-aligned *index* box (clamped to the volume) containing the sphere of radius
+    ``roi_radius_mm + margin_mm`` around ``plane_point_mm``. Works for any (also rotated) direction matrix:
+    the box is axis-aligned in voxel-index space, so the crop is a plain array slice.
+
+    Returns ``lo_xyz``/``hi_xyz`` (hi exclusive), the cropped grid origin (world, mm) and which faces of the box
+    are interior to the original volume (the artificial cut)."""
+    if margin_mm is None or not math.isfinite(float(margin_mm)) or margin_mm < 0:
+        raise ValueError(f"domain_margin_mm must be a non-negative finite number or None, got {margin_mm}")
+    D = np.asarray(geo.direction, float).reshape(3, 3)
+    s = np.asarray(geo.spacing_mm, float)
+    o = np.asarray(geo.origin_mm, float)
+    n_xyz = np.asarray(shape_zyx, int)[::-1]
+    Dinv = np.linalg.inv(D)
+    c = (Dinv @ (np.asarray(plan.plane_point_mm) - o)) / s
+    r = plan.roi_radius_mm + float(margin_mm)
+    half = r * np.linalg.norm(Dinv, axis=1) / s
+    lo = np.clip(np.floor(c - half).astype(int), 0, n_xyz)
+    hi = np.clip(np.ceil(c + half).astype(int) + 1, 0, n_xyz)
+    if np.any(hi <= lo):
+        raise ValueError("plane_point_mm lies far outside the image volume: the sphere of radius roi_radius_mm + "
+                         "domain_margin_mm around it does not intersect the volume")
+    faces = []
+    for a, name in enumerate("xyz"):
+        if lo[a] > 0:
+            faces.append(name + "-")
+        if hi[a] < n_xyz[a]:
+            faces.append(name + "+")
+    return {
+        "margin_mm": float(margin_mm), "lo_xyz": lo, "hi_xyz": hi, "origin_mm": o + D @ (lo * s),
+        "cut_faces": faces, "original_shape_zyx": [int(v) for v in shape_zyx],
+    }
+
+
+def estimate_free_dofs(problem: "GenioplastyProblem") -> int:
+    """Number of unknown displacement components (what the sparse solve will have to determine)."""
+    N = problem.mesh.n_nodes
+    if not problem.dirichlet:
+        return 3 * N
+    keys = np.fromiter(problem.dirichlet.keys(), dtype=np.int64, count=len(problem.dirichlet))
+    vals = np.asarray([problem.dirichlet[int(k)] for k in keys], dtype=float).reshape(-1, 3)
+    prescribed = np.zeros((N, 3), dtype=bool)
+    prescribed[keys] = ~np.isnan(vals)
+    return int((~prescribed).sum())
+
+
+def prepare_genioplasty(labels_zyx, geometry, bone_label, soft_label, plan: GenioplastyPlan, target_edge_mm=4.0,
+                        domain_margin_mm: Optional[float] = DEFAULT_DOMAIN_MARGIN_MM):
     geo = as_geometry(geometry)
+    labels_zyx = np.asarray(labels_zyx)
+    domain = None
+    mesh_geo = geo
+    if domain_margin_mm is not None:
+        crop = compute_domain_crop(labels_zyx.shape, geo, plan, domain_margin_mm)
+        lo, hi = crop["lo_xyz"], crop["hi_xyz"]
+        labels_zyx = labels_zyx[lo[2]:hi[2], lo[1]:hi[1], lo[0]:hi[0]]
+        mesh_geo = VolumeGeometry(geo.spacing_mm, tuple(crop["origin_mm"]), geo.direction)
+        domain = crop
+        if not np.any(labels_zyx == bone_label):
+            raise ValueError(
+                f"no bone (label {bone_label}) lies within roi_radius_mm + domain_margin_mm = "
+                f"{plan.roi_radius_mm + float(domain_margin_mm):.0f} mm of plane_point_mm: the osteotomy plane is far "
+                "from the bone. Check plane_point_mm (LPS mm) and the ROI radius.")
     mesh = build_tet_mesh_from_labels(
-        labels_zyx, geo.spacing_mm, geo.origin_mm, np.asarray(geo.direction), [bone_label, soft_label], target_edge_mm
+        labels_zyx, mesh_geo.spacing_mm, mesh_geo.origin_mm, np.asarray(mesh_geo.direction),
+        [bone_label, soft_label], target_edge_mm
     )
     if bone_label not in set(mesh.cell_label.tolist()):
         raise ValueError(f"bone label {bone_label} produced no mesh cells (too small for target_edge_mm={target_edge_mm}?)")
@@ -222,10 +289,60 @@ def prepare_genioplasty(labels_zyx, geometry, bone_label, soft_label, plan: Geni
     dirichlet = {int(n): np.zeros(3) for n in bone_nodes}
     for n, dv in zip(moved, disp_moved):
         dirichlet[int(n)] = dv
+    artificial = np.zeros(0, dtype=np.int64)
+    if domain is not None:
+        artificial = _artificial_boundary_nodes(mesh, mesh_geo, domain, labels_zyx.shape)
+        clash = np.intersect1d(artificial, moved)
+        if len(clash):
+            raise ValueError(
+                f"{len(clash)} mobilised bone node(s) lie on the artificial domain boundary; increase domain_margin_mm")
+        for n in artificial:
+            dirichlet.setdefault(int(n), np.zeros(3))  # on top of the bone conditions (bone nodes stay as they are)
+        size = ((domain["hi_xyz"] - domain["lo_xyz"]) * np.asarray(geo.spacing_mm)).tolist()
+        domain = {
+            "margin_mm": domain["margin_mm"], "cut_faces": list(domain["cut_faces"]),
+            "index_box_xyz": {"lo": domain["lo_xyz"].tolist(), "hi_exclusive": domain["hi_xyz"].tolist()},
+            "original_shape_zyx": domain["original_shape_zyx"], "cropped_shape_zyx": list(labels_zyx.shape),
+            "cropped_origin_mm": [float(v) for v in domain["origin_mm"]], "extent_mm_xyz": [float(v) for v in size],
+            "n_artificially_fixed_nodes": int(len(artificial)),
+            "_geo": mesh_geo,
+        }
     return GenioplastyProblem(
         mesh, plan, bone_label, soft_label, moved, bone_nodes, dirichlet, centroid, M,
-        check_mesh_quality(mesh.nodes, mesh.tets),
+        check_mesh_quality(mesh.nodes, mesh.tets), domain=domain, artificial_nodes=artificial,
     )
+
+
+def _artificial_boundary_nodes(mesh: TetMesh, mesh_geo: VolumeGeometry, domain: dict, cropped_shape_zyx) -> np.ndarray:
+    """Mesh nodes lying on crop faces that are interior to the original volume (cell faces sit at index -0.5 and n-0.5)."""
+    D = np.asarray(mesh_geo.direction, float)
+    s = np.asarray(mesh_geo.spacing_mm, float)
+    idx = np.linalg.solve(D, (mesh.nodes - np.asarray(mesh_geo.origin_mm)).T).T / s  # (N,3) xyz
+    n_xyz = np.asarray(cropped_shape_zyx)[::-1]
+    on = np.zeros(len(mesh.nodes), dtype=bool)
+    tol = 1e-6
+    for f in domain["cut_faces"]:
+        a = "xyz".index(f[0])
+        target = -0.5 if f[1] == "-" else n_xyz[a] - 0.5
+        on |= np.abs(idx[:, a] - target) < tol
+    return np.flatnonzero(on).astype(np.int64)
+
+
+def _outside_domain_mask(points: np.ndarray, problem: "GenioplastyProblem") -> np.ndarray:
+    """Points beyond a *cut* face of the cropped box (faces on the original volume boundary are not tested)."""
+    d = problem.domain
+    out = np.zeros(len(points), dtype=bool)
+    if d is None or not d["cut_faces"]:
+        return out
+    geo = d["_geo"]
+    D = np.asarray(geo.direction, float)
+    s = np.asarray(geo.spacing_mm, float)
+    idx = np.linalg.solve(D, (points - np.asarray(d["cropped_origin_mm"])).T).T / s
+    n_xyz = np.asarray(d["cropped_shape_zyx"])[::-1]
+    for f in d["cut_faces"]:
+        a = "xyz".index(f[0])
+        out |= (idx[:, a] < -0.5) if f[1] == "-" else (idx[:, a] > n_xyz[a] - 0.5)
+    return out
 
 
 def default_materials(model: str = "neo_hookean") -> dict:
@@ -249,6 +366,9 @@ class ProcedureResult:
     data_status: str = DATA_STATUS
     mesh: Optional[TetMesh] = field(default=None, repr=False)
     quality_before: object = field(default=None, repr=False)
+    domain: Optional[dict] = None
+    n_points_outside_domain: int = 0
+    n_free_dofs: int = 0
 
     @property
     def valid(self) -> bool:
@@ -297,6 +417,9 @@ class ProcedureResult:
             "rigid_matrix": self.rigid_matrix.tolist(),
             "mesh_stats": self.mesh_stats,
             "n_points_inside": int(self.inside_mask.sum()),
+            "n_points_outside_domain": int(self.n_points_outside_domain),
+            "domain": {k: v for k, v in (self.domain or {}).items() if not k.startswith("_")} or None,
+            "n_free_dofs": int(self.n_free_dofs),
             "data_status": self.data_status,
             "warnings": list(self.warnings),
         }
@@ -318,8 +441,15 @@ def solve_prepared(problem: GenioplastyProblem, materials: Optional[dict], optio
         pts = np.zeros((0, 3))
     else:
         pts = np.asarray(surface_points, float).reshape(-1, 3)
+    n_outside = 0
     if len(pts):
-        disp, inside = interpolate_displacement(problem.mesh, res.displacement, pts)
+        outside = _outside_domain_mask(pts, problem)
+        disp = np.zeros((len(pts), 3))
+        inside = np.zeros(len(pts), dtype=bool)
+        if (~outside).any():
+            d_in, i_in = interpolate_displacement(problem.mesh, res.displacement, pts[~outside])
+            disp[~outside], inside[~outside] = d_in, i_in
+        n_outside = int(outside.sum())
     else:
         disp, inside = np.zeros((0, 3)), np.zeros(0, dtype=bool)
     warns = [
@@ -329,8 +459,17 @@ def solve_prepared(problem: GenioplastyProblem, materials: Optional[dict], optio
         "Voxel-conforming (staircase) tetrahedral mesh; soft tissue is one homogeneous material with generic "
         "literature parameters (not patient-specific).",
     ]
-    if len(pts) and not inside.all():
-        warns.append(f"{int((~inside).sum())} of {len(pts)} surface points lie farther than the snap distance "
+    if problem.domain is not None and len(problem.artificial_nodes):
+        ext = problem.domain["extent_mm_xyz"]
+        warns.append(
+            f"Computational domain truncated to {ext[0]:.0f} x {ext[1]:.0f} x {ext[2]:.0f} mm around the osteotomy; "
+            "displacement forced to zero at the artificial boundary")
+    if n_outside:
+        warns.append(f"{n_outside} of {len(pts)} surface points lie outside the truncated computational domain; "
+                     "their displacement is set to zero")
+    n_snap = int((~inside).sum()) - n_outside
+    if len(pts) and n_snap > 0:
+        warns.append(f"{n_snap} of {len(pts)} surface points lie farther than the snap distance "
                      "from the mesh; their displacement is reported as zero (inside_mask False)")
     warns.extend(res.warnings)
     stats = problem.mesh.stats()
@@ -341,23 +480,28 @@ def solve_prepared(problem: GenioplastyProblem, materials: Optional[dict], optio
         moved_node_count=int(len(problem.moved_nodes)), moved_nodes=problem.moved_nodes,
         segment_centroid=problem.segment_centroid, rigid_matrix=problem.matrix, mesh_stats=stats,
         materials_used={"bone": bone_m, "soft": soft_m}, warnings=warns, mesh=problem.mesh,
-        quality_before=problem.quality_before,
+        quality_before=problem.quality_before, domain=problem.domain, n_points_outside_domain=n_outside,
+        n_free_dofs=int(res.n_free_dofs),
     )
 
 
 def simulate_genioplasty(
     labels_zyx, geometry, bone_label, soft_label, plan: GenioplastyPlan, materials=None, options=None,
     surface_points=None, target_edge_mm: float = 4.0, material_model: str = "neo_hookean",
-    raise_on_failure: bool = False,
+    raise_on_failure: bool = False, domain_margin_mm: Optional[float] = DEFAULT_DOMAIN_MARGIN_MM,
 ) -> ProcedureResult:
     """Simulate a genioplasty. See the module docstring for the model and its limitations.
 
     ``materials``: ``{"bone": Material, "soft": Material}`` (or keyed by the integer labels); None -> literature
     defaults for ``material_model``. ``surface_points`` (P,3) LPS mm receive the interpolated displacement.
+    ``domain_margin_mm`` (default 60): mesh only the index box containing the sphere of radius
+    ``roi_radius_mm + domain_margin_mm`` around the plane point and fix (zero Dirichlet) the nodes on crop faces
+    that are interior to the original volume; ``None`` meshes the whole volume.
     Non-convergence / inverted elements are reported in ``result.solve`` (and ``result.valid``); with
     ``raise_on_failure=True`` they raise RuntimeError.
     """
-    problem = prepare_genioplasty(labels_zyx, geometry, bone_label, soft_label, plan, target_edge_mm)
+    problem = prepare_genioplasty(labels_zyx, geometry, bone_label, soft_label, plan, target_edge_mm,
+                                  domain_margin_mm)
     result = solve_prepared(problem, materials, options, surface_points, material_model)
     if raise_on_failure:
         result.raise_if_invalid()

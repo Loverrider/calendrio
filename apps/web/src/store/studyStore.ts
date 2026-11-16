@@ -48,8 +48,10 @@ export type DefaultsState =
   | { state: 'error'; message: string }
   | { state: 'ready'; defaults: GenioplastyDefaults };
 
+// Linear by default: neo-Hookean at a 4 mm edge exceeds the server's degree-of-freedom
+// guard on a head-sized volume, so the untouched form would always be rejected.
 export const DEFAULT_PROCEDURE_PARAMS = {
-  material_model: 'neo_hookean' as MaterialModel,
+  material_model: 'linear' as MaterialModel,
   ensemble_samples: 0,
   target_edge_mm: 4,
 };

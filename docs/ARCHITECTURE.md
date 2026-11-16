@@ -87,36 +87,67 @@ A JSON without `fdt_sidecar` is stored as opaque metadata (kind `METADATA`).
 
 ## 4. Python interfaces between packages
 
+As built (the code is authoritative; tests in each package pin these signatures).
+
 ```python
 # fdt_ingestion
 ingest_paths(paths: list[Path], workdir: Path) -> IngestionResult
 #   .sources: list[SourceRecord]; .volumes: dict[source_id, LoadedVolume]; .meshes: dict[source_id, LoadedMesh]
-#   .issues: list[QCIssue]; never raises on a bad file: emits ERROR issue and continues.
-# LoadedVolume: array (np.ndarray zyx), spacing, origin, direction, is_label: bool, label_names: dict[int,str]|None
-# LoadedMesh:   vertices (N,3 float64, native units/frame), faces (M,3)|None, cells_tet (K,4)|None, point_data, cell_data
+#   .issues: list[QCIssue]; .sidecars: list[dict]; .workdir. Never raises on a bad file: emits an ERROR issue and continues.
+#   Paths may be files or directories (walked recursively, relative sub-paths kept as display names); archives are expanded
+#   (zip/tar, depth <= 3) into workdir/extracted.
+# LoadedVolume: array (np.ndarray zyx), spacing (x,y,z), origin (x,y,z), direction (3x3 ndarray), is_label, label_names: dict[int,str]|None,
+#               label_info: dict[int, dict] (sidecar entries), modality, source_id
+# LoadedMesh:   vertices (N,3 float64), faces (M,3)|None, cells_tet (K,4)|None, point_data: dict[str, ndarray],
+#               cell_data: NESTED {"triangle": {name: array}, "tetra": {name: array}}, name, declared (sidecar entry),
+#               unit_scale_applied (declared unit already converted to mm at load time), source_id
 
 # fdt_reconstruction
-reconstruct(result: IngestionResult, out_dir: Path) -> tuple[list[Layer], list[QCIssue]]
-#   writes out_dir/layers/<layer_id>.glb (canonical LPS mm) and, for volumes it segments,
-#   out_dir/labels/<source_id>.nii.gz (uint8 label volume) + returns label map in layer provenance params.
+reconstruct(result: IngestionResult, out_dir: Path, config: ReconstructionConfig | None = None) -> tuple[list[Layer], list[QCIssue]]
+#   writes out_dir/layers/<layer_id>.glb (canonical LPS mm) and out_dir/labels/<source_id>.nii.gz (uint8; CT: 0 bg, 1 soft tissue
+#   = body incl. bone voxels reassigned to 2, 2 bone; MR: 0/1; label files: their own ids). The label volume path, its sha256 and
+#   the label map are recorded in the provenance params of every layer made from it: {"label_volume", "label_volume_sha256",
+#   "label_map", "layer_label_ids" | "label_id"}. The returned issues are the RECONSTRUCTION issues only; the manifest QC is
+#   ingestion issues + reconstruction issues (the API merges them).
+#   ReconstructionConfig: skin_threshold_hu=-300, bone_threshold_hu=300, min_component_mm3, smoothing_mm, max_faces (no silent decimation).
 
 # fdt_biomechanics  (no dependency on ingestion/reconstruction; numpy in, numpy out)
 build_tet_mesh_from_labels(labels_zyx, spacing, origin, direction, label_ids: list[int], target_edge_mm: float) -> TetMesh
-#   TetMesh: nodes (N,3 LPS mm), tets (K,4), cell_label (K,), 
-check_mesh_quality(nodes, tets) -> MeshQualityReport          # inverted elements, min scaled Jacobian, aspect ratio
-solve_static(mesh, materials: dict[label, Material], dirichlet: dict[node_idx -> (3,) displacement],
-             options: SolverOptions) -> SolveResult
-#   SolveResult: displacement (N,3), converged: bool, iterations, residual_history, min_detJ, quality_after, warnings
+#   voxel-conforming staircase mesh (majority vote on a coarse grid, 6-tet Kuhn split, largest face-connected component).
+#   TetMesh: nodes (N,3 LPS mm), tets (K,4) positively oriented, cell_label (K,), info; .nodes_of_label(l), .boundary_faces(), .stats()
+check_mesh_quality(nodes, tets) -> MeshQualityReport          # n_inverted, min_scaled_jacobian, aspect ratio, ...
+solve_static(mesh, materials: dict[label_int, Material], dirichlet: dict[node_idx -> (3,) displacement], options: SolverOptions) -> SolveResult
+#   Dirichlet data: a NaN component means "that component is FREE" (e.g. symmetry planes); fully prescribed nodes/tets are
+#   removed from the unknowns. Models: linear, neo_hookean, mooney_rivlin (Newton + load stepping + line search).
+#   SolveResult: displacement (N,3), converged, iterations, residual_history, final_residual, min_detJ, quality_after,
+#   n_inverted_after, n_free_dofs, warnings, wall_time_s, .valid, .raise_if_invalid()
 interpolate_displacement(mesh, displacement, points (P,3)) -> (P,3), inside_mask (P,)
 
 # fdt_planning
-GenioplastyPlan(plane_point_mm, plane_normal, translation_mm, rotation_deg, roi_radius_mm)
-simulate_genioplasty(labels_zyx, geometry, bone_label, soft_label, plan, materials, options,
-                     surface_points) -> ProcedureResult   # incl. moved-bone node set, displacement at surface_points
-run_material_ensemble(..., n_samples, seed) -> EnsembleResult  # mean, std, p5/p95 per surface point
+GenioplastyPlan(plane_point_mm, plane_normal, translation_mm, rotation_deg, roi_radius_mm, basis)   # dataclass with guards (|t| <= 20 mm, |rot| <= 30 deg)
+default_genioplasty_plan(labels_zyx, geometry, bone_label) -> DefaultPlan   # .plan | None, .reason, .rationale, .available, .to_dict()
+simulate_genioplasty(labels_zyx, geometry, bone_label, soft_label, plan, materials=None, options=None, surface_points=None,
+                     target_edge_mm=4.0, material_model="neo_hookean", raise_on_failure=False,
+                     domain_margin_mm: float | None = 60.0) -> ProcedureResult
+#   geometry: dict/obj with spacing[_mm], origin[_mm], direction. materials: {"bone": Material, "soft": Material} (or keyed by the
+#   integer labels); None = literature defaults. ProcedureResult: .solve (SolveResult), .displacement_at_points, .inside_mask,
+#   .rigid_displacement_at(points) -> (disp, moved_mask), .raise_if_invalid(), .domain, .n_points_outside_domain, .n_free_dofs, .to_dict().
+#   prepare_genioplasty(...)/solve_prepared(problem, materials, options, surface_points, material_model) split meshing from solving
+#   (one mesh can be re-solved); estimate_free_dofs(problem) -> int is the pre-solve size estimate used by the API guard.
+#   domain_margin_mm: the mesh is restricted to the voxel-index box containing the sphere (plane_point, roi_radius_mm + margin);
+#   nodes on crop faces interior to the original volume are fixed (zero Dirichlet) and reported in result.domain
+#   ("n_artificially_fixed_nodes", index box, cropped origin); surface points beyond a cut face get zero displacement and are
+#   counted in n_points_outside_domain. None = whole volume.
+run_material_ensemble(labels_zyx, geometry, bone_label, soft_label, plan, surface_points, n_samples=20, seed=0, model="neo_hookean",
+                      options=None, target_edge_mm=4.0, ..., domain_margin_mm=60.0, problem=None, progress=None) -> EnsembleResult
+#   EnsembleResult: mean_displacement (P,3), std_magnitude/p5_magnitude/p95_magnitude (P,), converged, sampled_params, max_std_mm.
+#   E ~ log-normal, nu ~ U(0.35, 0.45). With prescribed bone motion and one homogeneous soft material E cancels out of the
+#   displacement: the spread is driven by nu only (documented limitation). `progress(i, n)` is called before each sample
+#   (the API uses it for cooperative cancellation).
 
 # fdt_validation
-dice(a, b), hd95(a, b, spacing), surface_distances(mesh_a, mesh_b), target_registration_error(p, q), landmark_errors(...)
+dice(a, b), hd95(a, b, spacing), hausdorff, average_symmetric_surface_distance, surface_distances(va, fa, vb, fb) -> SurfaceDistanceReport,
+target_registration_error(p, q), landmark_errors(...), interval_coverage(...)
 ```
 
 ## 5. HTTP API (`fdt_api`, prefix `/api/v1`)
@@ -136,6 +167,9 @@ dice(a, b), hd95(a, b, spacing), surface_distances(mesh_a, mesh_b), target_regis
 | GET | `/studies/{study_id}/simulations/{simulation_id}` | – | `SimulationSummary` |
 | GET | `/studies/{study_id}/simulations/{simulation_id}/layers/{layer_id}/mesh` | – | GLB, deformed |
 
+Request: `"domain_margin_mm"` (optional, default 60, `null` = mesh the whole volume, 0..500) is also accepted; `ensemble_samples` 0..64;
+`target_edge_mm` 0.5..30; the plan may carry extra keys (e.g. `basis`), which are ignored. Plan guards of `fdt_planning` -> 422.
+
 `SimulationSummary`:
 ```json
 {"simulation_id":"uuid","procedure":"genioplasty","plan":{…},"status":"succeeded|failed","created_at":"ISO",
@@ -149,15 +183,40 @@ dice(a, b), hd95(a, b, spacing), surface_distances(mesh_a, mesh_b), target_regis
  "data_status":"ESTIMATED","warnings":["Not clinically validated", "…"]}
 ```
 
+Added to the summary (optional, backwards compatible): `solver.n_free_dofs` and `domain` (the computational-domain crop record).
+A failed simulation also gets a `summary.json` (`status: "failed"`, `deformed_layer_ids: []`, the reason in `warnings`) which
+`GET .../simulations/{id}` returns; only succeeded simulations are appended to the manifest. The deformed-mesh endpoint is 404 for them.
+
 Deformed GLB contract: same vertex count/order/faces as the original layer mesh; `POSITION` = deformed position (LPS mm);
 custom vertex attributes `_DISPLACEMENT` (VEC3 float32, mm) and, when `ensemble_samples > 0`, `_UNCERTAINTY` (SCALAR float32, per-vertex std of displacement magnitude, mm).
 three.js exposes them as `geometry.attributes._displacement` / `_uncertainty`.
 
-Errors: JSON `{"detail": "message"}` with proper 4xx/5xx codes. CORS open for `http://localhost:5173` in dev.
+Errors: JSON `{"detail": "message"}` with proper 4xx/5xx codes. CORS only for the dev origin (`FDT_CORS_ORIGIN`, default
+`http://localhost:5173`). Ids in paths must be UUIDs (otherwise 404/422). Behaviour as built:
+
+* `POST /studies` streams the multipart body to disk (413 over `FDT_MAX_UPLOAD_MB`, default 4096; 415/400 for malformed bodies).
+  Filenames are sanitised (relative sub-paths kept, `..`/absolute/control chars removed).
+* `GET /studies/{id}` is 404 until the ingestion job has finished. `GET /studies` status is `ready | processing | failed`.
+* Job `result`: ingestion `{"study_id","n_sources","n_layers"}`, simulation `{"simulation_id","study_id","total_wall_time_s"}`.
+  Stages: `uploading, ingesting, reconstructing, writing manifest` / `meshing, solving (N free dofs, model), ensemble k/n, exporting`.
+* `POST /jobs/{id}/cancel`: queued jobs cancel immediately; running jobs stop at the next stage / ensemble-sample check (a single
+  solve is not interruptible). Jobs left queued/running by a previous process are marked `failed` ("interrupted by restart").
+* `POST /simulations`: 404 unknown study, 409 ingestion unfinished or genioplasty unavailable, 422 invalid body/plan. The job fails
+  (never publishes a mesh) on: empty/whole-bone segment, plane far from the bone/image, non-convergence, inverted elements, and when the
+  estimated free dofs exceed `FDT_MAX_DOFS` (default 90000 linear; one third of it for neo-Hookean = 30000): the message asks for a larger
+  `target_edge_mm`; the mesh is never coarsened silently.
+* Defaults response additionally carries `rationale`; the plan has no `basis` key (it is in the top-level `basis`).
+* `FDT_API_TOKEN` (optional): every `/api` route except `/health` then requires `Authorization: Bearer <token>` (401). One shared token,
+  NOT user authentication; the bundled web UI cannot send it.
+* Security headers on all responses; audit log JSON lines in `<study>/audit.log` and the global `<data>/audit.log` (the global log
+  survives study deletion). `DELETE` is filesystem deletion, not cryptographic erase. No encryption at rest, no multi-user isolation.
+* If `apps/web/dist` (or `FDT_WEB_DIST`) exists it is served at `/` with SPA fallback; OpenAPI docs at `/api/docs`.
 
 Storage (filesystem, `FDT_DATA_DIR`, default `./data`):
-`studies/<study_id>/originals/<sha256>_<filename>` (written once, chmod 0444, never modified),
-`…/manifest.json`, `…/layers/*.glb`, `…/labels/*.nii.gz`, `…/simulations/<simulation_id>/{summary.json,layers/*.glb}`, `…/audit.log` (JSON lines).
+`studies/<study_id>/originals/<sha256>_<flat filename>` (written once, chmod 0444, never modified; `/` of folder uploads becomes `__`,
+the original relative path is kept in `study.json` -> `files`; re-verified against the sha256 prefix at the start of every ingestion),
+`…/study.json`, `…/manifest.json`, `…/layers/*.glb`, `…/labels/*.nii.gz`, `…/simulations/<simulation_id>/{summary.json,layers/*.glb}`,
+`…/audit.log` (JSON lines); `jobs/<job_id>.json` (job records) and `audit.log` (global) directly under `FDT_DATA_DIR`.
 
 ## 6. Non-negotiables enforced in code
 

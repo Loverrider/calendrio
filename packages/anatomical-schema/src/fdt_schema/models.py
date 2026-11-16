@@ -249,6 +249,7 @@ class SolverSummary(_Base):
     n_nodes: int = 0
     n_tets: int = 0
     wall_time_s: float = 0.0
+    n_free_dofs: Optional[int] = None
 
 
 class QualitySummary(_Base):
@@ -285,6 +286,7 @@ class SimulationSummary(_Base):
     ensemble: Optional[EnsembleSummary] = None
     data_status: DataStatus = DataStatus.ESTIMATED
     warnings: list[str] = Field(default_factory=lambda: ["Not clinically validated"])
+    domain: Optional[dict[str, Any]] = None  # computational-domain crop (fdt_planning), if any
 
 
 class StudyManifest(_Base):
