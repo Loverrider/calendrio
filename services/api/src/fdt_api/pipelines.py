@@ -116,7 +116,7 @@ class GenioplastyInputs:
 
 
 def _layer_label_info(layer: Layer) -> Optional[tuple[str, Any, dict]]:
-    for step in layer.provenance:
+    for step in reversed(layer.provenance):
         p = step.params
         if "label_volume" in p:
             ids = p.get("layer_label_ids")

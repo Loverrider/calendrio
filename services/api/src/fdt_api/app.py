@@ -63,7 +63,7 @@ class StudyListItem(BaseModel):
 
 class JobOut(BaseModel):
     job_id: str
-    kind: Literal["ingestion", "simulation"]
+    kind: Literal["ingestion", "simulation", "registration"]
     status: Literal["queued", "running", "succeeded", "failed", "cancelled"]
     progress: float
     stage: str
@@ -290,6 +290,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             raise HTTPException(404, "no deformed mesh exists for this layer in this simulation")
         store.audit("mesh_download", sid, remote(request), simulation_id=str(uuid.UUID(simulation_id)), layer_id=lid)
         return FileResponse(path, media_type="model/gltf-binary", filename=f"{lid}.glb")
+
+    from .registration import install_routes
+    install_routes(prot, store, jobs)
 
     app.include_router(api)
     app.include_router(prot)

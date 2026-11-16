@@ -289,6 +289,23 @@ class SimulationSummary(_Base):
     domain: Optional[dict[str, Any]] = None  # computational-domain crop (fdt_planning), if any
 
 
+class RegistrationSummary(_Base):
+    registration_id: str = Field(default_factory=_uuid)
+    parent_study_id: str
+    fixed_source_id: str
+    moving_source_id: str
+    method: Literal["landmarks", "surface_icp", "mutual_information"]
+    matrix_moving_to_fixed_lps: list[list[float]]
+    iterations: int = Field(ge=1)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    input_sha256: list[str] = Field(default_factory=list)
+    moved_layer_ids: list[str] = Field(default_factory=list)
+    data_status: Literal["ESTIMATED"] = "ESTIMATED"
+    warnings: list[str] = Field(default_factory=list)
+    created_at: str = Field(default_factory=utcnow_iso)
+    engine_version: str = ENGINE_VERSION
+
+
 class StudyManifest(_Base):
     schema_version: str = SCHEMA_VERSION
     engine_version: str = ENGINE_VERSION
@@ -298,6 +315,7 @@ class StudyManifest(_Base):
     layers: list[Layer] = Field(default_factory=list)
     qc: QCReport = Field(default_factory=QCReport)
     simulations: list[SimulationSummary] = Field(default_factory=list)
+    registrations: list[RegistrationSummary] = Field(default_factory=list)
 
 
 __all__ = [n for n in dir() if not n.startswith("_") and n not in
