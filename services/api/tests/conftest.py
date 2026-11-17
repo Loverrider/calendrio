@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import shutil
 import time
 import zipfile
@@ -17,10 +19,66 @@ SPACING = (2.0, 2.0, 2.0)
 CHIN_CENTER = (2.5, -54.1, -6.4)
 
 
-def make_client(tmp_path: Path, **kw) -> TestClient:
+MASTER_KEY = base64.b64encode(hashlib.sha256(b"fdt-test-master-key").digest()).decode()
+PW = "correct-horse-battery-1"
+_APPS: list = []  # (app, persistent)
+
+
+def new_user(client: TestClient, username: str, role: str = "clinician", password: str = PW) -> str:
+    """Create the account (directly in the DB, as the admin CLI would) and return its user id."""
+    return client.app.state.auth.create_user(username, password, role)
+
+
+def login(client: TestClient, username: str, password: str = PW) -> dict:
+    """Real login through the API; returns the Authorization header dict."""
+    r = TestClient(client.app).post("/api/v1/auth/login", json={"username": username, "password": password})
+    assert r.status_code == 200, r.text
+    return {"Authorization": "Bearer " + r.json()["token"]}
+
+
+def anon(client: TestClient) -> TestClient:
+    return TestClient(client.app)
+
+
+def as_user(client: TestClient, username: str, role: str = "clinician") -> TestClient:
+    """A second TestClient on the same app, logged in as ``username`` (created if needed)."""
+    if client.app.state.auth.user_by_name(username) is None:
+        new_user(client, username, role)
+    c = TestClient(client.app)
+    c.headers.update(login(client, username))
+    return c
+
+
+def make_client(tmp_path: Path, *, user: str = "clin", role: str = "clinician", persistent: bool = False, **kw) -> TestClient:
+    """App with encryption + auth REQUIRED (the defaults); the returned client is logged in as ``user`` (a clinician)."""
     kw.setdefault("web_dist", tmp_path / "no-web")
+    kw.setdefault("master_key_env", MASTER_KEY)
+    kw.setdefault("allow_test_jobs", True)
     st = Settings(data_dir=tmp_path / "data", **kw)
-    return TestClient(create_app(st))
+    app = create_app(st)
+    _APPS.append((app, persistent))
+    c = TestClient(app)
+    if st.auth_mode == "required":
+        if app.state.auth.user_by_name(user) is None:
+            new_user(c, user, role)
+        c.headers.update(login(c, user))
+    return c
+
+
+@pytest.fixture(autouse=True)
+def _close_apps_after_test():
+    yield
+    for app, persistent in list(_APPS):
+        if not persistent:
+            app.state.close()
+            _APPS.remove((app, persistent))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _close_all_apps():
+    yield
+    for app, _p in _APPS:
+        app.state.close()
 
 
 def wait_job(client: TestClient, job_id: str, timeout: float = 240.0, headers=None) -> dict:
@@ -70,7 +128,7 @@ def ingest(client, paths, names=None, headers=None):
 def shared(tmp_path_factory, phantom_files):
     """One app + one ingested NIfTI study shared by the read-only / simulation tests."""
     tmp = tmp_path_factory.mktemp("shared")
-    client = make_client(tmp)
+    client = make_client(tmp, persistent=True)
     study_id, job = ingest(client, [phantom_files["nifti"]])
     assert job["status"] == "succeeded", job
     manifest = client.get(f"/api/v1/studies/{study_id}").json()

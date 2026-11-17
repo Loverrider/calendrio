@@ -5,9 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fdt-registration"
 version = "0.1.0"
-description = "Rigid multimodal registration in canonical LPS millimetres"
+description = "Multimodal registration engine (intensity, landmark, surface, deformable) with anatomical-plausibility QC"
 requires-python = ">=3.11"
-dependencies = ["numpy", "scipy", "SimpleITK>=2.3"]
+dependencies = [
+  "fdt-schema",
+  "fdt-validation",
+  "numpy",
+  "scipy",
+  "SimpleITK>=2.3",
+]
+
+[project.optional-dependencies]
+# only used by scripts/real_data_report.py (figures); the engine itself does not need it
+report = ["matplotlib", "fdt-ingestion", "fdt-reconstruction", "psutil"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

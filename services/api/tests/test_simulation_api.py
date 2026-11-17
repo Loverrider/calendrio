@@ -213,20 +213,32 @@ def test_request_validation(shared, defaults):
 
 def test_originals_unchanged_after_everything(shared):
     import hashlib
-    odir = shared["data"] / "studies" / shared["study_id"] / "originals"
+    # ADAPTED for encryption at rest: compare the DECRYPTED plaintext with the sha256 recorded at upload.
+    store = shared["client"].app.state.store
+    sid = shared["study_id"]
+    recorded = {r["file"]: r["sha256"] for r in store.study_meta(sid)["originals"]}
+    odir = shared["data"] / "studies" / sid / "originals"
     for p in odir.iterdir():
-        assert p.name.split("_", 1)[0] == hashlib.sha256(p.read_bytes()).hexdigest()
+        logical = "originals/" + p.name[: -len(".enc")]
+        assert recorded[logical] == hashlib.sha256(b"".join(store.iter_chunks(sid, logical))).hexdigest()
         assert (p.stat().st_mode & 0o222) == 0
 
 
+def _submit_test_job(c, entry, kind="simulation", study_id=None, **params):
+    c.app.state.supervisor.ensure_started()
+    return c.app.state.jobs.submit(kind, study_id=study_id, owner_id=c.app.state.auth.user_by_name("clin")["id"], params=params,
+                                   entry=f"fdt_api.testing_jobs:{entry}")
+
+
 def test_cancel_queued_job(tmp_path, phantom_files):
+    # ADAPTED: jobs run in separate worker PROCESSES now, so the blocker is a diagnostic job body (testing_jobs.sleep)
+    # instead of an in-process lambda holding a thread; the asserted behaviour is unchanged.
     c = make_client(tmp_path, workers=1)
     sid, job = ingest(c, [phantom_files["nifti"]])
     assert job["status"] == "succeeded"
     jobs = c.app.state.jobs
-    gate = threading.Event()
-    blocker = jobs.submit("simulation", lambda ctx: gate.wait(30) and {}, sid)
-    deadline = time.time() + 5
+    blocker = _submit_test_job(c, "sleep", study_id=sid, seconds=4)
+    deadline = time.time() + 30
     while jobs.get(blocker)["status"] != "running" and time.time() < deadline:
         time.sleep(0.02)
     d = c.get(f"{API}/studies/{sid}/procedures/genioplasty/defaults").json()
@@ -236,51 +248,44 @@ def test_cancel_queued_job(tmp_path, phantom_files):
     assert c.get(f"{API}/jobs/{jid}").json()["status"] == "queued"
     cj = c.post(f"{API}/jobs/{jid}/cancel").json()
     assert cj["status"] == "cancelled"
-    gate.set()
     assert wait_job(c, blocker)["status"] == "succeeded"
-    time.sleep(0.3)
+    time.sleep(0.5)
     assert c.get(f"{API}/jobs/{jid}").json()["status"] == "cancelled"  # never started
     assert c.get(f"{API}/studies/{sid}/simulations/{r.json()['simulation_id']}").status_code == 404
 
 
 def test_cancel_running_job_between_stages(tmp_path):
     c = make_client(tmp_path)
-    jobs = c.app.state.jobs
-    started = threading.Event()
-
-    def work(ctx):
-        started.set()
-        for _ in range(200):
-            time.sleep(0.02)
-            ctx.check_cancel()
-        return {}
-
-    jid = jobs.submit("simulation", work)
-    assert started.wait(5)
+    jid = _submit_test_job(c, "sleep", seconds=30)
+    deadline = time.time() + 30
+    while c.app.state.jobs.get(jid)["status"] != "running" and time.time() < deadline:
+        time.sleep(0.05)
     assert c.post(f"{API}/jobs/{jid}/cancel").json()["status"] in ("running", "cancelled")
     assert wait_job(c, jid)["status"] == "cancelled"
 
 
 def test_job_exception_becomes_readable_failure(tmp_path):
     c = make_client(tmp_path)
-    def boom(ctx):
-        raise KeyError("secret internal detail")
-    jid = c.app.state.jobs.submit("simulation", boom)
+    jid = _submit_test_job(c, "boom")
     j = wait_job(c, jid)
     assert j["status"] == "failed" and "KeyError" in j["error"] and "Traceback" not in j["error"]
 
 
 def test_restart_recovery_marks_interrupted_jobs_failed(tmp_path):
-    c = make_client(tmp_path)
-    jobs_dir = tmp_path / "data" / "jobs"
+    # ADAPTED: job records live in SQLite now. A job left `running` by a dead worker (expired lease) is failed after a restart;
+    # a job that was only `queued` is NOT lost any more: it stays queued and runs (new requirement of the durable queue).
+    c = make_client(tmp_path, embed_workers=False)
+    db = c.app.state.store.db
+    uid = c.app.state.auth.user_by_name("clin")["id"]
     jid_run, jid_q, jid_ok = ("a" * 8 + f"-0000-4000-8000-{i * 12}" for i in "123")
-    for jid, status in [(jid_run, "running"), (jid_q, "queued"), (jid_ok, "succeeded")]:
-        (jobs_dir / f"{jid}.json").write_text(json.dumps(
-            {"job_id": jid, "kind": "simulation", "status": status, "progress": 0.4, "stage": "solving", "error": None,
-             "result": None, "study_id": None}))
-    c2 = make_client(tmp_path)  # new process, same data dir
-    for jid in (jid_run, jid_q):
-        j = c2.get(f"{API}/jobs/{jid}").json()
-        assert j["status"] == "failed" and j["error"] == "interrupted by restart"
+    for jid, status, lease in [(jid_run, "running", time.time() - 60), (jid_q, "queued", None), (jid_ok, "succeeded", None)]:
+        db.run("INSERT INTO jobs(job_id,kind,status,progress,stage,params_json,owner_id,created_at,updated_at,lease_expires,"
+               "attempts,max_attempts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+               (jid, "simulation", status, 0.4, "solving", "{}", uid, "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00",
+                lease, 1 if status == "running" else 0, 1))
+    c2 = make_client(tmp_path, embed_workers=False)  # new process state, same data dir + DB
+    c2.app.state.jobs.reap_expired()
+    j = c2.get(f"{API}/jobs/{jid_run}").json()
+    assert j["status"] == "failed" and "worker lost" in j["error"]
+    assert c2.get(f"{API}/jobs/{jid_q}").json()["status"] == "queued"
     assert c2.get(f"{API}/jobs/{jid_ok}").json()["status"] == "succeeded"
-    assert json.loads((jobs_dir / f"{jid_run}.json").read_text())["status"] == "failed"

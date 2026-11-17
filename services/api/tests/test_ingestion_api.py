@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 
 from conftest import CHIN_CENTER, ingest, layer, make_client, upload, wait_job
 from fdt_api import glb
@@ -17,7 +18,8 @@ API = "/api/v1"
 
 def test_health(shared):
     r = shared["client"].get(f"{API}/health")
-    assert r.status_code == 200 and r.json() == {"status": "ok", "engine_version": "0.1.0"}
+    # ADAPTED: /health additionally reports the auth / encryption modes ("auth":"disabled" drives the UI demo banner)
+    assert r.status_code == 200 and r.json() == {"status": "ok", "engine_version": "0.1.0", "auth": "required", "encryption": "required"}
     assert r.headers["x-content-type-options"] == "nosniff" and r.headers["x-frame-options"] == "DENY"
 
 
@@ -58,7 +60,7 @@ def test_folder_upload_keeps_relative_paths(tmp_path, phantom_files):
     assert job["status"] == "succeeded", job
     mf = c.get(f"{API}/studies/{sid}").json()
     assert any(s["format"] == "DICOM" for s in mf["sources"])
-    meta = json.loads((tmp_path / "data" / "studies" / sid / "study.json").read_text())
+    meta = c.app.state.store.study_meta(sid)  # ADAPTED: study.json is encrypted on disk; read through the store
     assert all(v.startswith("scan/series1/") and ".." not in v for v in meta["files"].values())
 
 
@@ -67,7 +69,7 @@ def test_study_list_and_job_shape(shared):
     lst = c.get(f"{API}/studies").json()
     row = next(r for r in lst if r["study_id"] == shared["study_id"])
     assert row["status"] == "ready" and row["n_layers"] == len(shared["manifest"]["layers"]) and row["n_sources"] >= 1
-    meta = json.loads((shared["data"] / "studies" / shared["study_id"] / "study.json").read_text())
+    meta = c.app.state.store.study_meta(shared["study_id"])  # ADAPTED: study.json is encrypted at rest
     j = c.get(f"{API}/jobs/{meta['ingestion_job_id']}").json()
     assert set(j) == {"job_id", "kind", "status", "progress", "stage", "error", "result"}
     assert j["kind"] == "ingestion" and j["status"] == "succeeded" and j["progress"] == 1.0
@@ -111,17 +113,25 @@ def test_missing_layer_mesh_is_404(shared):
 
 
 def test_originals_read_only_and_identical(shared):
+    # ADAPTED for encryption at rest: files on disk are ciphertext (chmod 0400, immutable); the sha256 recorded at upload and the
+    # original bytes are checked on the DECRYPTED stream.
     sid = shared["study_id"]
+    store = shared["client"].app.state.store
     odir = shared["data"] / "studies" / sid / "originals"
     files = [p for p in odir.iterdir()]
     assert files
+    meta = store.study_meta(sid)
+    recorded = {r["file"]: r for r in meta["originals"]}
     for p in files:
-        assert stat.S_IMODE(p.stat().st_mode) == 0o444
-        assert p.name.split("_", 1)[0] == hashlib.sha256(p.read_bytes()).hexdigest()
-        if p.name.endswith("phantom_ct.nii.gz"):
-            assert p.read_bytes() == Path(shared["nifti"]).read_bytes()
+        assert stat.S_IMODE(p.stat().st_mode) == 0o400 and p.name.endswith(".enc")
+        logical = "originals/" + p.name[: -len(".enc")]
+        plain = b"".join(store.iter_chunks(sid, logical))
+        assert recorded[logical]["sha256"] == hashlib.sha256(plain).hexdigest()
+        assert p.read_bytes()[:4] == b"FDTE" and plain[:64] not in p.read_bytes()  # ciphertext, not plaintext
+        if recorded[logical]["relpath"].endswith("phantom_ct.nii.gz"):
+            assert plain == Path(shared["nifti"]).read_bytes()
     mf = shared["manifest"]
-    assert {s["sha256"] for s in mf["sources"]} <= {p.name.split("_", 1)[0] for p in files}
+    assert {s["sha256"] for s in mf["sources"]} <= {r["sha256"] for r in recorded.values()}
 
 
 def test_corrupt_upload_yields_error_qc(tmp_path):
@@ -179,44 +189,55 @@ def test_upload_requires_multipart_files(tmp_path):
 
 
 def test_token_auth(tmp_path, phantom_files):
-    c = make_client(tmp_path, api_token="s3cret")
-    assert c.get(f"{API}/health").status_code == 200  # health is open
-    assert c.get(f"{API}/studies").status_code == 401
-    assert c.get(f"{API}/studies", headers={"Authorization": "Bearer wrong"}).status_code == 401
-    assert c.get(f"{API}/studies", headers={"Authorization": "Basic s3cret"}).status_code == 401
-    h = {"Authorization": "Bearer s3cret"}
-    assert c.get(f"{API}/studies", headers=h).status_code == 200
-    assert upload(c, [phantom_files["nifti"]]).status_code == 401
-    r = upload(c, [phantom_files["nifti"]], headers=h)
+    # ADAPTED: the shared FDT_API_TOKEN was removed; the same matrix now runs against real session tokens (Part B).
+    c = make_client(tmp_path)
+    anon = TestClient(c.app)
+    assert anon.get(f"{API}/health").status_code == 200  # health is open
+    assert anon.get(f"{API}/studies").status_code == 401
+    assert anon.get(f"{API}/studies", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    tok = c.headers["Authorization"].split(" ", 1)[1]
+    assert anon.get(f"{API}/studies", headers={"Authorization": "Basic " + tok}).status_code == 401
+    h = {"Authorization": "Bearer " + tok}
+    assert anon.get(f"{API}/studies", headers=h).status_code == 200
+    assert upload(anon, [phantom_files["nifti"]]).status_code == 401
+    r = upload(anon, [phantom_files["nifti"]], headers=h)
     assert r.status_code == 202
-    assert c.get(f"{API}/jobs/{r.json()['job_id']}").status_code == 401
-    assert wait_job(c, r.json()["job_id"], headers=h)["status"] == "succeeded"
+    assert anon.get(f"{API}/jobs/{r.json()['job_id']}").status_code == 401
+    assert wait_job(anon, r.json()["job_id"], headers=h)["status"] == "succeeded"
     assert list((tmp_path / "data" / "studies").iterdir()) and True
 
 
-def test_token_off_by_default(shared):
-    assert shared["client"].get(f"{API}/studies").status_code == 200
+def test_auth_is_required_by_default_and_demo_mode_is_explicit(tmp_path):
+    # ADAPTED from test_token_off_by_default: open access exists only when FDT_AUTH_MODE=disabled is set explicitly.
+    from fdt_api.config import Settings
+    assert Settings(data_dir=tmp_path).auth_mode == "required" and Settings(data_dir=tmp_path).encryption == "required"
+    c = make_client(tmp_path, auth_mode="disabled")
+    assert c.get(f"{API}/studies").status_code == 200
+    assert c.get(f"{API}/health").json()["auth"] == "disabled"
 
 
 def test_delete_study_and_audit(tmp_path, phantom_files):
+    # ADAPTED: the audit log is now the hash-chained table in the DB (records carry actor/role) instead of audit.log files.
     c = make_client(tmp_path)
+    audit = c.app.state.audit
     sid, job = ingest(c, [phantom_files["nifti"]])
     assert job["status"] == "succeeded"
     c.get(f"{API}/studies/{sid}")
     l = layer(c.get(f"{API}/studies/{sid}").json(), "skin")
     c.get(f"{API}/studies/{sid}/layers/{l['id']}/mesh")
-    audit = [json.loads(x) for x in (tmp_path / "data" / "studies" / sid / "audit.log").read_text().splitlines()]
-    actions = [a["action"] for a in audit]
+    recs = audit.records(study_id=sid)
+    actions = [a["action"] for a in recs]
     assert "upload" in actions and "manifest_read" in actions and "mesh_download" in actions
-    assert all({"ts", "action", "study_id", "remote"} <= set(a) for a in audit)
-    assert "phantom" not in json.dumps(audit)  # no file names/contents in the log
+    assert all({"ts", "action", "study_id", "remote", "actor_name", "role", "outcome"} <= set(a) for a in recs)
+    assert "phantom" not in json.dumps(recs)  # no file names/contents in the log
     r = c.delete(f"{API}/studies/{sid}")
     assert r.status_code == 204
     assert c.get(f"{API}/studies/{sid}").status_code == 404
     assert c.delete(f"{API}/studies/{sid}").status_code == 404
     assert not (tmp_path / "data" / "studies" / sid).exists()
-    glob = [json.loads(x) for x in (tmp_path / "data" / "audit.log").read_text().splitlines()]
-    assert glob[-1]["action"] == "study_deleted" and glob[-1]["study_id"] == sid
+    last = audit.records(study_id=sid)[-1]
+    assert last["action"] == "study_erased" and last["study_id"] == sid  # tombstone survives the deletion
+    assert audit.verify()["ok"]
     assert sid not in [s["study_id"] for s in c.get(f"{API}/studies").json()]
 
 

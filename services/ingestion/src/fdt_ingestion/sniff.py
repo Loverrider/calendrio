@@ -15,8 +15,15 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+GIPL_MAGICS = (719555000, 4026526128)  # big-endian uint32 at byte offset 252 (ITK GIPL: current / legacy magic)
+
+
+def _is_gipl_header(buf: bytes) -> bool:
+    return len(buf) >= 256 and struct.unpack(">I", buf[252:256])[0] in GIPL_MAGICS
+
+
 _EXT = {
-    ".dcm": "dicom", ".dicom": "dicom", ".nii": "nifti", ".nrrd": "nrrd", ".nhdr": "nrrd", ".mha": "mha",
+    ".dcm": "dicom", ".dicom": "dicom", ".nii": "nifti", ".nrrd": "nrrd", ".nhdr": "nrrd", ".mha": "mha", ".gipl": "gipl",
     ".mhd": "mha", ".stl": "stl", ".ply": "ply", ".obj": "obj", ".glb": "glb", ".gltf": "gltf",
     ".vtk": "vtk", ".vtu": "vtu", ".vtp": "vtp", ".msh": "msh", ".json": "json", ".zip": "zip",
     ".tar": "tar", ".tgz": "tar", ".raw": "raw-companion", ".zraw": "raw-companion",
@@ -53,7 +60,11 @@ def sniff(path: Path) -> str:
             return "nifti"
         if inner[:7] == b"NRRD000":
             return "nrrd"
+        if _is_gipl_header(inner):
+            return "gipl"
         return "gzip-unknown"
+    if _is_gipl_header(head) and (ext == ".gipl" or len(head) >= 256):
+        return "gipl"
     if head[:4] == b"glTF":
         return "glb"
     if head[:7] == b"NRRD000":

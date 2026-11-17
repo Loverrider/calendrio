@@ -1,39 +1,58 @@
 """Static finite-deformation FEM on linear (P1) tetrahedra.
 
-Total-Lagrangian formulation, vectorised numpy/scipy assembly.
+Total-Lagrangian formulation, vectorised numpy/scipy assembly with a pre-computed sparsity pattern.
 
-* Linear elasticity: small strain, one sparse direct solve.
-* Hyperelastic (neo-Hookean / Mooney-Rivlin): Newton-Raphson with the analytic consistent tangent,
+* Linear elasticity: small strain, one linear solve.
+* Hyperelastic (neo-Hookean / Mooney-Rivlin / Ogden): Newton-Raphson with the analytic consistent tangent,
   incremental load stepping of the Dirichlet data (adaptive halving on failure), a linear-elastic
   predictor at the start of each load step, and a backtracking line search that rejects any trial
   with det(F) <= 0 or no residual decrease. Convergence: ||R_free|| <= rtol * ref, where ref =
   max(||R_free at start of step||, ||internal force||).
+* Linear solvers (``SolverOptions.linear_solver``): ``direct`` (SuperLU), ``amg`` (smoothed-aggregation AMG
+  with rigid-body near-nullspace as CG preconditioner, inexact Newton with Eisenstat-Walker forcing terms)
+  or ``auto`` (direct below ``amg_min_dofs`` free dofs, AMG above). See ``linsolve.py``.
+* Formulations (``SolverOptions.formulation``): ``displacement`` (default, unchanged) or ``mixed`` (stabilised
+  P1/P1 displacement-pressure, locking-free, see ``mixed.py``).
+* Optional isotropic volumetric growth ``growth=`` (F = Fe g I) and nodal dead loads ``loads=``.
 
 Dirichlet data: ``{node_index: (3,) displacement}``; a NaN component means "that component is free"
 (e.g. symmetry planes). Nodes whose three components are all prescribed (typically bone, treated as
 rigid) and the tets whose nodes are all fully prescribed are removed from the unknowns/assembly.
 
-KNOWN NUMERICAL LIMITATION: P1 tets with a near-incompressible material suffer volumetric locking
-(over-stiff, under-predicted displacement as nu -> 0.5). The default cap is nu <= 0.45
-(``SolverOptions.max_poisson``); capped materials and nu >= 0.4 produce an entry in
-``SolveResult.warnings``. No mixed (u-p) formulation is implemented.
+KNOWN NUMERICAL LIMITATION of ``formulation='displacement'``: P1 tets with a near-incompressible material
+suffer volumetric locking (over-stiff, under-predicted displacement as nu -> 0.5). The default cap is
+nu <= 0.45 (``SolverOptions.max_poisson``); capped materials and nu >= 0.4 produce an entry in
+``SolveResult.warnings``. Use ``formulation='mixed'`` (cap ``max_poisson_mixed``) for nu -> 0.5.
 """
 from __future__ import annotations
 
+import resource
 import time
-import warnings as _warnings
 from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
 import scipy.sparse as sp
-import scipy.sparse.linalg as spla
 
+from . import kernels as _k
+from .assembly import PatternAssembler
+from .constitutive import Constitutive
+from .linsolve import TangentSolver, have_pyamg, rigid_body_modes
 from .materials import Material
 from .mesh import TetMesh
+from .mixed import mixed_element
 from .quality import MeshQualityReport, check_mesh_quality, signed_volumes
 
-_I3 = np.eye(3)
+# backwards-compatible private names (the old tests import _stress/_tangent from this module)
+_Geom = _k.Geom
+_defgrad = _k.defgrad
+_stress = _k.legacy_stress
+_tangent = _k.legacy_tangent
+_tangent_linear = _k.tangent_linear
+_element_matrices = _k.element_matrices
+_element_forces = _k.element_forces
+
+_FORMULATIONS = {"displacement": "displacement", "mixed": "mixed", "mixed_up": "mixed", "mixed_p1p1": "mixed"}
 
 
 @dataclass
@@ -43,9 +62,25 @@ class SolverOptions:
     max_iter: int = 30
     max_halvings: int = 6  # load-step halvings allowed relative to the nominal step
     max_poisson: float = 0.45
-    direct_max_dofs: int = 120_000  # above this many free dofs use preconditioned CG instead of LU
+    direct_max_dofs: int = 120_000  # linear_solver='auto' without pyamg: above this use CG+ILU instead of LU
     line_search_max: int = 12
     cg_rtol: float = 1e-11
+    # ---- scalable solver / formulation (all opt-in; defaults keep the old behaviour for small problems) ----
+    formulation: str = "displacement"  # "displacement" | "mixed"
+    max_poisson_mixed: float = 0.49999  # Poisson cap used by the locking-free formulation
+    linear_solver: str = "auto"  # "auto" | "direct" | "amg"
+    amg_min_dofs: int = 30_000  # 'auto': AMG above this many free dofs
+    krylov_maxiter: int = 500
+    amg_max_coarse: int = 500
+    amg_theta: float = 0.0  # strength-of-connection threshold of the aggregation
+    inexact_newton: bool = True  # Eisenstat-Walker forcing terms for Krylov linear solves
+    ew_gamma: float = 0.9
+    ew_alpha: float = 2.0
+    eta_max: float = 0.1
+    eta_initial: float = 0.02
+    predictor_rtol: float = 1e-4  # Krylov tolerance of the linear predictor of each load step
+    ppp_alpha: float = 1.0  # pressure-projection stabilisation constant of the mixed formulation
+    chunk: int = 60_000  # elements per kernel chunk (memory bound)
 
 
 @dataclass
@@ -71,6 +106,10 @@ class SolveResult:
     n_free_dofs: int = 0
     n_active_tets: int = 0
     linear_solver: str = "direct"
+    formulation: str = "displacement"
+    pressure: Optional[np.ndarray] = field(repr=False, default=None)  # (N,) kPa (mixed only; NaN = no pressure dof)
+    element_J: Optional[np.ndarray] = field(repr=False, default=None)  # (K,) det F of every mesh tet
+    solver_info: dict = field(default_factory=dict)
 
     @property
     def valid(self) -> bool:
@@ -113,6 +152,8 @@ class SolveResult:
             "n_free_dofs": int(self.n_free_dofs),
             "n_active_tets": int(self.n_active_tets),
             "linear_solver": self.linear_solver,
+            "formulation": self.formulation,
+            "solver_info": {k: (f(v) if isinstance(v, float) else v) for k, v in self.solver_info.items()},
         }
         if include_arrays:
             d["displacement"] = np.asarray(self.displacement).tolist()
@@ -120,201 +161,153 @@ class SolveResult:
 
 
 # --------------------------------------------------------------------------------------------------
-# kinematics / constitutive kernels
+# the discrete model: internal force / tangent for the unknown vector X (u [, p] per node)
 # --------------------------------------------------------------------------------------------------
-class _Geom:
-    """Reference geometry of a set of tets: shape-function gradients G (K,4,3) and volumes V (K,)."""
+class _Model:
+    def __init__(self, nodes, tets, con: Constitutive, ndn: int, free_mask: np.ndarray, *, mixed: bool,
+                 small: bool, alpha: float, chunk: int):
+        self.nodes, self.tets, self.con = nodes, tets, con
+        self.N = len(nodes)
+        self.ndn = ndn
+        self.mixed, self.small, self.alpha = mixed, small, alpha
+        self.geom = _k.Geom(nodes, tets)
+        self.G, self.V = self.geom.G, self.geom.V
+        self.K = len(tets)
+        self.ndof = ndn * self.N
+        self.asm = PatternAssembler(tets, self.N, ndn, free_mask)
+        self.chunks = [(a, min(a + chunk, self.K)) for a in range(0, self.K, chunk)]
+        self.sub_chunk = 8192
+        self.t_assemble = 0.0
+        self.t_residual = 0.0
 
-    def __init__(self, nodes: np.ndarray, tets: np.ndarray):
-        X = nodes[tets]
-        Dm = (X[:, 1:] - X[:, :1]).transpose(0, 2, 1)  # columns = edge vectors
-        det = np.linalg.det(Dm)
-        if np.any(det <= 0):
-            raise ValueError("reference mesh contains non-positively oriented tets")
-        inv = np.linalg.inv(Dm)  # rows = grad N_1..3
-        self.G = np.concatenate([-inv.sum(axis=1, keepdims=True), inv], axis=1)
-        self.V = det / 6.0
-        self.tets = tets
+    def _positions(self, X):
+        Xr = X.reshape(self.N, self.ndn)
+        return self.nodes + Xr[:, :3], (Xr[:, 3] if self.mixed else None)
 
+    def _elem(self, a, b, x, p, small, tangent):
+        """(fe (c,nd), Ke or None, J) for elements a:b; None if det F <= 0 in a non-small kernel."""
+        con = self.con
+        idx = np.arange(a, b)
+        tt = self.tets[a:b]
+        G, V = self.G[a:b], self.V[a:b]
+        xel = x[tt]
+        F = _k.defgrad(G, xel)
+        J = np.linalg.det(F)
+        if not small and J.min() <= 0:
+            return None, None, J
+        if self.mixed:
+            fe, Ke, J = mixed_element(con, idx, xel, p[tt], G, V, small=small, alpha=self.alpha, tangent=tangent)
+            return fe, Ke, J
+        if small:
+            eps = _k.small_strain(F - _k._I3[None])
+            tr = np.einsum("eii->e", eps)
+            lam, mu = con.lam[idx], con.mu[idx]
+            P = lam[:, None, None] * tr[:, None, None] * _k._I3[None] + 2 * mu[:, None, None] * eps
+            fe = _k.element_forces(P, G, V)
+            Ke = _k.linear_Ke(lam, mu, G, V).reshape(len(V), 12, 12) if tangent else None
+            return fe, Ke, J
+        P, _ = con.displacement_PA(idx, F, False)
+        fe = _k.element_forces(P, G, V)
+        Ke = con.displacement_Ke(idx, F, G, V) if tangent else None
+        return fe, Ke, J
 
-def _defgrad(G: np.ndarray, x_el: np.ndarray) -> np.ndarray:
-    return np.einsum("eai,eaJ->eiJ", x_el, G)
+    def internal(self, X, ref=False):
+        """Internal force vector (ndof,) or None when an element has det F <= 0."""
+        t0 = time.perf_counter()
+        small = ref or self.small
+        x, p = self._positions(X)
+        fe = np.empty((self.K, 4 * self.ndn))
+        for a, b in self.chunks:
+            f_, _, _ = self._elem(a, b, x, p, small, False)
+            if f_ is None:
+                self.t_residual += time.perf_counter() - t0
+                return None
+            fe[a:b] = f_
+        out = self.asm.force(fe, self.ndof)
+        self.t_residual += time.perf_counter() - t0
+        return out
 
+    def tangent(self, X, ref=False):
+        t0 = time.perf_counter()
+        small = ref or self.small
+        x, p = self._positions(X)
+        data = self.asm.new_data()
+        sub = self.sub_chunk
+        for a, b in self.chunks:
+            if b - a <= sub:
+                _, Ke, _ = self._elem(a, b, x, p, small, True)
+            else:  # small kernel sub-chunks stay cache-resident; one bincount per block
+                Ke = np.empty((b - a, 4 * self.ndn, 4 * self.ndn))
+                for a2 in range(a, b, sub):
+                    b2 = min(a2 + sub, b)
+                    Ke[a2 - a: b2 - a] = self._elem(a2, b2, x, p, small, True)[1]
+            self.asm.add(data, a, b, Ke)
+        K = self.asm.finish(data)
+        self.t_assemble += time.perf_counter() - t0
+        return K
 
-def _stress(F, c10, c01, lam):
-    """First Piola-Kirchhoff stress of the generalised compressible Mooney-Rivlin kernel."""
-    J = np.linalg.det(F)
-    lnJ = np.log(J)
-    FiT = np.linalg.inv(F).transpose(0, 2, 1)
-    C = np.einsum("eiJ,eiK->eJK", F, F)
-    I1 = np.einsum("eii->e", C)
-    FC = np.einsum("eiJ,eJK->eiK", F, C)
-    P = (
-        2 * c10[:, None, None] * F
-        + 2 * c01[:, None, None] * (I1[:, None, None] * F - FC)
-        + (-2 * c10 - 4 * c01 + lam * lnJ)[:, None, None] * FiT
-    )
-    return P
-
-
-def _tangent(F, c10, c01, lam):
-    """A_iJkL = dP_iJ/dF_kL, shape (K,3,3,3,3)."""
-    J = np.linalg.det(F)
-    lnJ = np.log(J)
-    Fi = np.linalg.inv(F)  # Fi[J,i]
-    FiT = Fi.transpose(0, 2, 1)
-    C = np.einsum("eiJ,eiK->eJK", F, F)
-    b = np.einsum("eiJ,ekJ->eik", F, F)
-    I1 = np.einsum("eii->e", C)
-    dd = np.einsum("ik,JL->iJkL", _I3, _I3)
-    c10_ = c10[:, None, None, None, None]
-    c01_ = c01[:, None, None, None, None]
-    I1_ = I1[:, None, None, None, None]
-    clog = (-2 * c10 - 4 * c01 + lam * lnJ)[:, None, None, None, None]
-    lam_ = lam[:, None, None, None, None]
-    A = 2 * c10_ * dd[None]
-    t_I2 = (
-        2 * np.einsum("eiJ,ekL->eiJkL", F, F)
-        + I1_ * dd[None]
-        - (
-            np.einsum("ik,eLJ->eiJkL", _I3, C)
-            + np.einsum("eiL,ekJ->eiJkL", F, F)
-            + np.einsum("eik,JL->eiJkL", b, _I3)
-        )
-    )
-    A = A + 2 * c01_ * t_I2
-    A = A - clog * np.einsum("eJk,eLi->eiJkL", Fi, Fi)
-    A = A + lam_ * np.einsum("eiJ,ekL->eiJkL", FiT, FiT)
-    return A
-
-
-def _tangent_linear(mu, lam):
-    A = (
-        lam[:, None, None, None, None] * np.einsum("iJ,kL->iJkL", _I3, _I3)[None]
-        + mu[:, None, None, None, None]
-        * (np.einsum("ik,JL->iJkL", _I3, _I3) + np.einsum("iL,Jk->iJkL", _I3, _I3))[None]
-    )
-    return A
-
-
-def _element_matrices(A, G, V):
-    Ke = np.einsum("eiJkL,eaJ,ebL->eaibk", A, G, G, optimize=True) * V[:, None, None, None, None]
-    return Ke.reshape(len(V), 12, 12)
-
-
-def _element_forces(P, G, V):
-    return (np.einsum("eiJ,eaJ->eai", P, G) * V[:, None, None]).reshape(len(V), 12)
-
-
-class _FreeAssembler:
-    """Fixed-sparsity assembly of the free-free block of the global tangent."""
-
-    def __init__(self, tets: np.ndarray, free_index: np.ndarray, nf: int):
-        K = len(tets)
-        dofs = (3 * tets[:, :, None] + np.arange(3)[None, None, :]).reshape(K, 12)
-        self.dofs = dofs
-        fr = free_index[np.repeat(dofs[:, :, None], 12, axis=2)]
-        fc = free_index[np.repeat(dofs[:, None, :], 12, axis=1)]
-        m = ((fr >= 0) & (fc >= 0)).ravel()
-        self.mask = m
-        key = fr.ravel()[m].astype(np.int64) * nf + fc.ravel()[m]
-        order = np.argsort(key, kind="stable")
-        ks = key[order]
-        start = np.flatnonzero(np.r_[True, ks[1:] != ks[:-1]])
-        uniq = ks[start]
-        self.order, self.start = order, start
-        self.indices = (uniq % nf).astype(np.int32)
-        rows = uniq // nf
-        self.indptr = np.r_[0, np.cumsum(np.bincount(rows, minlength=nf))].astype(np.int32)
-        self.nf = nf
-
-    def assemble(self, Ke: np.ndarray) -> sp.csr_matrix:
-        data = np.add.reduceat(Ke.ravel()[self.mask][self.order], self.start)
-        return sp.csr_matrix((data, self.indices, self.indptr), shape=(self.nf, self.nf))
-
-    def force(self, fe: np.ndarray, ndof: int) -> np.ndarray:
-        return np.bincount(self.dofs.ravel(), weights=fe.ravel(), minlength=ndof)
+    def min_J(self, X):
+        x, _ = self._positions(X)
+        F = _k.defgrad(self.G, x[self.tets])
+        return float(np.linalg.det(F).min())
 
 
-# --------------------------------------------------------------------------------------------------
-# linear algebra
-# --------------------------------------------------------------------------------------------------
-class _LinSolver:
-    def __init__(self, K: sp.csr_matrix, opts: SolverOptions, warnings: list):
-        self.K, self.opts, self.warnings = K, opts, warnings
-        self.n = K.shape[0]
-        if self.n <= opts.direct_max_dofs:
-            self.kind = "direct"
-            self.lu = spla.splu(K.tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.1,
-                                options={"SymmetricMode": True})  # ~40% faster than COLAMD on 3-D meshes
-        else:
-            self.kind = "cg+ilu"
-            ilu = spla.spilu(K.tocsc(), drop_tol=1e-4, fill_factor=10)
-            self.M = spla.LinearOperator(K.shape, ilu.solve)
-
-    def solve(self, b: np.ndarray) -> np.ndarray:
-        if self.kind == "direct":
-            return self.lu.solve(b)
-        x, info = spla.cg(self.K, b, rtol=self.opts.cg_rtol, maxiter=2000, M=self.M)
-        if info != 0:
-            x, info = spla.gmres(self.K, b, rtol=self.opts.cg_rtol, restart=100, maxiter=50, M=self.M)
-            if info != 0:
-                self.warnings.append("iterative linear solver did not reach tolerance")
-        return x
+def _norm_formulation(name: str) -> str:
+    try:
+        return _FORMULATIONS[str(name).lower()]
+    except KeyError:
+        raise ValueError(f"unknown formulation {name!r}; valid: {sorted(set(_FORMULATIONS.values()))}") from None
 
 
-class _NewtonLinearSolver:
-    """Solves tangent systems. Strategy: GMRES preconditioned by a stored sparse LU (initially the LU of
-    the small-strain operator; refreshed by a fresh factorisation of the tangent whenever GMRES stalls).
-    Falls back to a plain factorisation for the whole solve when the system is above the direct-solver
-    size threshold (preconditioned CG with ILU) - slow, but dependency-free."""
+def _peak_rss_mb() -> float:
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
 
-    def __init__(self, lin: "_LinSolver", opts: SolverOptions, warnings: list):
-        self.pre, self.opts, self.warnings = lin, opts, warnings
-        self.n_factor = 0
-        self.n_gmres = 0
 
-    def solve(self, Kt: sp.csr_matrix, b: np.ndarray) -> np.ndarray:
-        if self.pre.kind == "direct":
-            M = spla.LinearOperator(Kt.shape, self.pre.solve)
-            x, info = spla.gmres(Kt, b, M=M, rtol=1e-11, atol=0.0, restart=40, maxiter=1)
-            if info == 0 and np.linalg.norm(Kt @ x - b) <= 1e-9 * np.linalg.norm(b):
-                self.n_gmres += 1
-                return x
-            self.pre = _LinSolver(Kt, self.opts, self.warnings)  # refresh preconditioner = exact factorisation
-            self.n_factor += 1
-            return self.pre.solve(b)
-        return _LinSolver(Kt, self.opts, self.warnings).solve(b)
+def _growth_per_tet(mesh: TetMesh, growth) -> Optional[np.ndarray]:
+    if growth is None:
+        return None
+    if isinstance(growth, dict):
+        g = np.ones(mesh.n_tets)
+        for l, v in growth.items():
+            g[mesh.cell_label == int(l)] = float(v)
+    else:
+        g = np.asarray(growth, dtype=float).reshape(-1)
+        if len(g) != mesh.n_tets:
+            raise ValueError(f"growth array must have one value per tet ({mesh.n_tets}), got {len(g)}")
+    if not np.all(np.isfinite(g)) or np.any(g <= 0):
+        raise ValueError("growth factors must be finite and > 0")
+    return g
 
 
 # --------------------------------------------------------------------------------------------------
-def _assemble_linear_full(geom: _Geom, mu, lam, ndof):
-    A = _tangent_linear(mu, lam)
-    Ke = _element_matrices(A, geom.G, geom.V)
-    dofs = (3 * geom.tets[:, :, None] + np.arange(3)[None, None, :]).reshape(len(geom.V), 12)
-    rows = np.repeat(dofs[:, :, None], 12, axis=2).ravel()
-    cols = np.repeat(dofs[:, None, :], 12, axis=1).ravel()
-    return sp.coo_matrix((Ke.ravel(), (rows, cols)), shape=(ndof, ndof)).tocsr()
-
-
 def solve_static(
     mesh: TetMesh,
     materials: dict,
     dirichlet: dict,
     options: Optional[SolverOptions] = None,
+    *,
+    growth=None,
+    loads=None,
 ) -> SolveResult:
-    """Solve the static equilibrium of ``mesh`` under prescribed displacements (no body/surface loads).
+    """Solve the static equilibrium of ``mesh`` under prescribed displacements (and optional nodal dead loads).
 
     ``materials``: ``{label: Material}`` covering every label in ``mesh.cell_label``.
     ``dirichlet``: ``{node: (3,) displacement in mm}``, NaN components are free.
+    ``growth``: isotropic volumetric growth factor per tet (array of length ``mesh.n_tets``) or ``{label: g}``
+    (hyperelastic models only; ``F = Fe * g I``).
+    ``loads``: ``{node: (3,) force}`` or an (N,3) array of nodal dead loads (kPa mm^2), applied incrementally
+    together with the Dirichlet data.
     """
     t0 = time.perf_counter()
     opts = options or SolverOptions()
     warns: list = []
+    formulation = _norm_formulation(opts.formulation)
+    mixed = formulation == "mixed"
     nodes = np.asarray(mesh.nodes, dtype=float)
     tets = np.asarray(mesh.tets)
     N = len(nodes)
-    ndof = 3 * N
+    ndn = 4 if mixed else 3
+    ndof = ndn * N
 
     # ---- boundary data -----------------------------------------------------------------------
     ud = np.full((N, 3), np.nan)
@@ -326,14 +319,20 @@ def solve_static(
         if np.any(np.isinf(v)):
             raise ValueError("dirichlet displacement contains inf")
         ud[n] = v
-    pmask = ~np.isnan(ud).ravel()
-    udf = np.where(pmask, ud.ravel(), 0.0)
-    free = np.flatnonzero(~pmask)
-    free_index = -np.ones(ndof, dtype=np.int64)
-    free_index[free] = np.arange(len(free))
-    nf = len(free)
+    pmask_u = ~np.isnan(ud)  # (N,3)
+
+    f_ext = np.zeros((N, 3))
+    if loads is not None:
+        if isinstance(loads, dict):
+            for n, v in loads.items():
+                f_ext[int(n)] += np.asarray(v, dtype=float).reshape(3)
+        else:
+            f_ext = np.asarray(loads, dtype=float).reshape(N, 3).copy()
+        if not np.all(np.isfinite(f_ext)):
+            raise ValueError("loads must be finite")
 
     # ---- materials ---------------------------------------------------------------------------
+    cap = opts.max_poisson_mixed if mixed else opts.max_poisson
     labels = np.unique(mesh.cell_label)
     missing = [int(l) for l in labels if l not in materials]
     if missing:
@@ -341,34 +340,42 @@ def solve_static(
     mats: dict = {}
     for l in labels:
         m = materials[int(l)] if int(l) in materials else materials[l]
-        capped = m.with_poisson_cap(opts.max_poisson)
+        capped = m.with_poisson_cap(cap)
         if capped is not m:
             warns.append(
-                f"label {int(l)}: Poisson ratio {m.poisson_ratio:.3f} capped to {opts.max_poisson} "
-                "(P1 tets lock volumetrically for near-incompressible materials)"
+                f"label {int(l)}: Poisson ratio {m.poisson_ratio:.3f} capped to {cap} "
+                + ("(max_poisson_mixed)" if mixed else "(P1 tets lock volumetrically for near-incompressible "
+                                                         "materials; use formulation='mixed')")
             )
         mats[int(l)] = capped
 
+    g_all = _growth_per_tet(mesh, growth)
+
     # ---- active tets -------------------------------------------------------------------------
-    tet_free = (free_index.reshape(N, 3)[tets] >= 0).any(axis=(1, 2))
+    free_u = ~pmask_u.ravel()  # (3N,) True = free displacement dof
+    tet_free = free_u.reshape(N, 3)[tets].any(axis=(1, 2))
     active = np.flatnonzero(tet_free)
     vol_before = mesh.volume_by_label()
     ref_active_tets = tets[active]
     lab_active = mesh.cell_label[active]
+    g_active = None if g_all is None else g_all[active]
 
     used_labels = [int(l) for l in np.unique(lab_active)]
     hyper = any(mats[l].model != "linear" for l in used_labels)
     model = "linear"
     if hyper:
-        model = "mooney_rivlin" if any(mats[l].model == "mooney_rivlin" for l in used_labels) else "neo_hookean"
-        if any(mats[l].model == "linear" for l in used_labels):
+        kinds = {mats[l].model for l in used_labels}
+        model = "ogden" if "ogden" in kinds else ("mooney_rivlin" if "mooney_rivlin" in kinds else "neo_hookean")
+        if "linear" in kinds:
             warns.append("linear material mixed with hyperelastic ones: linear materials are treated as "
                          "neo-Hookean with the same Lame constants in the nonlinear solve")
-    if any(mats[l].poisson_ratio >= 0.4 for l in used_labels):
+    elif g_all is not None and len(active):
+        raise ValueError("growth requires a hyperelastic material model (neo_hookean, mooney_rivlin or ogden)")
+    if not mixed and any(mats[l].poisson_ratio >= 0.4 for l in used_labels):
         warns.append("Poisson ratio >= 0.4 with P1 tetrahedra: volumetric locking can make the solution "
-                     "stiffer than the continuum (displacement under-predicted); no mixed formulation is used")
+                     "stiffer than the continuum (displacement under-predicted); use formulation='mixed'")
 
-    u = np.zeros(ndof)
+    X = np.zeros(ndof)
     hist: list = []
     iters = 0
     converged = True
@@ -377,116 +384,184 @@ def solve_static(
     n_halv = 0
     reaction = np.zeros(ndof)
     lin_kind = "direct"
+    solver_info: dict = {"formulation": formulation}
+    pressure = None
+    udf_full = np.zeros(ndof)  # prescribed values in the X layout
+    nf = 0
 
-    if nf == 0:
-        u = udf.copy()
-    elif len(active) == 0:
-        u = udf.copy()
+    if len(active) == 0 or not (free_u.any()):
+        X.reshape(N, ndn)[:, :3] = np.where(pmask_u, ud, 0.0)
     else:
-        geom = _Geom(nodes, ref_active_tets)
-        mu_t = np.array([mats[int(l)].lame()[0] for l in lab_active])
-        lam_t = np.array([mats[int(l)].lame()[1] for l in lab_active])
-        asm = _FreeAssembler(ref_active_tets, free_index, nf)
-        # absolute force floor (kPa mm^2): a residual below this is round-off for any non-trivial load
-        f_floor = 1e-12 * float(mu_t.mean()) * float(geom.V.sum()) ** (2.0 / 3.0)
+        # unknown layout: node-major (ux,uy,uz[,p]); p is an unknown only at nodes of active tets
+        free_mask = np.zeros(ndof, dtype=bool)
+        free_mask.reshape(N, ndn)[:, :3] = ~pmask_u
+        if mixed:
+            in_active = np.zeros(N, dtype=bool)
+            in_active[ref_active_tets.ravel()] = True
+            free_mask.reshape(N, ndn)[:, 3] = in_active
+        con = Constitutive(lab_active, mats, formulation, g_active, hyper)
+        mdl = _Model(nodes, ref_active_tets, con, ndn, free_mask, mixed=mixed, small=not hyper,
+                     alpha=opts.ppp_alpha, chunk=opts.chunk)
+        free = mdl.asm.free
+        nf = len(free)
+        pidx = np.flatnonzero(~free_mask)
+        udf_full.reshape(N, ndn)[:, :3] = np.where(pmask_u, ud, 0.0)
+        f_ext_full = np.zeros(ndof)
+        f_ext_full.reshape(N, ndn)[:, :3] = f_ext
+        fx_free = f_ext_full[free]
 
-        # linear (small-strain) operator: used for the linear solve and as Newton predictor
-        Klin_full = _assemble_linear_full(geom, mu_t, lam_t, ndof)
-        Kff = Klin_full[free][:, free].tocsr()
-        Kfp = Klin_full[free][:, np.flatnonzero(pmask)].tocsr()
-        pidx = np.flatnonzero(pmask)
-        lin = _LinSolver(Kff, opts, warns)
-        lin_kind = lin.kind
-        nls = _NewtonLinearSolver(lin, opts, warns)
+        mu_mean = float(con.mu.mean())
+        f_floor = 1e-12 * mu_mean * float(mdl.V.sum()) ** (2.0 / 3.0)
+        # residual weights (pressure rows carry volume units)
+        wfull = None
+        if mixed:
+            wfull = np.ones(ndof)
+            wfull[np.arange(N) * ndn + 3] = mu_mean / float(mdl.V.mean() ** (1.0 / 3.0))
+            wfree = wfull[free]
+
+        def wn(v):
+            if wfull is None:
+                return float(np.linalg.norm(v))
+            return float(np.linalg.norm(v * (wfull if len(v) == ndof else wfree)))
+
+        # ---- linear solver selection -----------------------------------------------------------
+        req = opts.linear_solver.lower()
+        if req not in ("auto", "direct", "amg"):
+            raise ValueError("linear_solver must be 'auto', 'direct' or 'amg'")
+        pyamg_ok = have_pyamg()
+        if req == "amg":
+            kind = "amg"
+        elif req == "direct":
+            kind = "direct"
+        else:
+            kind = "direct" if nf <= opts.amg_min_dofs else "amg"
+            if kind == "amg" and not pyamg_ok:
+                kind = "direct" if (nf <= opts.direct_max_dofs or mixed) else "ilu"
+                warns.append("pyamg is not installed: linear_solver='auto' falls back to "
+                             + ("SuperLU" if kind == "direct" else "CG+ILU") + " (pip install pyamg for the AMG solver)")
+        lin_kind = kind
+        solver_kw = {}
+        if kind == "amg":
+            ufree = np.flatnonzero(free % ndn < 3)
+            B = rigid_body_modes(nodes, free[ufree], ndn)
+            if mixed:
+                ip = np.flatnonzero(free % ndn == 3)
+                # lumped pressure Schur complement: sum over elements of V/4 (1/mu + g^3/kappa)
+                gg = np.ones(len(mdl.V)) if g_active is None else g_active
+                se = 0.25 * mdl.V * (1.0 / con.mu + gg**3 / con.kappa)
+                sd_node = np.bincount(ref_active_tets.ravel(), weights=np.repeat(se, 4), minlength=N)
+                solver_kw["saddle"] = {"iu": ufree, "ip": ip, "schur_diag": sd_node[free[ip] // ndn]}
+                solver_kw["B"] = B
+            else:
+                solver_kw["B"] = B
+        solver = TangentSolver(kind, opts, warns, ndn=ndn, **solver_kw)
+        if kind == "amg" and not mixed:
+            fd = free
+            solver._regular_blocks = bool(
+                nf % 3 == 0 and np.all(fd[0::3] % 3 == 0) and np.all(fd[1::3] == fd[0::3] + 1)
+                and np.all(fd[2::3] == fd[0::3] + 2)
+            )
+
+        def cg_tol():
+            return opts.cg_rtol
+
+        # reference (small-strain) operator
+        Kref = mdl.tangent(X, ref=True)
 
         if not hyper:
-            rhs = -(Kfp @ udf[pidx])
-            u = udf.copy()
-            u[free] = lin.solve(rhs)
-            R = (Klin_full @ u)[free]
-            ref = max(np.linalg.norm(rhs), np.linalg.norm(Klin_full @ u), 1e-300)
-            rel = float(np.linalg.norm(R) / ref)
+            X[:] = udf_full
+            fp = mdl.internal(X, ref=True)  # = K_(:,p) u_p for the linear operator (free rows used)
+            rhs = -fp[free] + fx_free
+            sol = solver.solve(Kref, rhs, rtol=cg_tol(), is_ref=True)
+            X[free] = sol
+            fall = mdl.internal(X, ref=True)
+            R = fall[free] - fx_free
+            ref = max(wn(rhs), wn(fall), 1e-300)
+            rel = float(wn(R) / ref)
             hist = [rel]
             iters = 1
-            converged = bool(rel <= max(opts.rtol, 1e-8)) or np.linalg.norm(R) < f_floor
+            converged = bool(rel <= max(opts.rtol, 1e-8)) or wn(R) < f_floor
             if not converged:
                 warns.append(f"linear solve relative residual {rel:.2e} above tolerance")
             n_steps_used = 1
-            reaction = Klin_full @ u
+            reaction = fall
         else:
-            c10 = np.empty(len(lab_active)); c01 = np.empty(len(lab_active)); lam_h = np.empty(len(lab_active))
-            for l in used_labels:
-                c = mats[l].mr_constants()
-                s = lab_active == l
-                c10[s], c01[s], lam_h[s] = c
-            G, V = geom.G, geom.V
-
-            def eval_J(uu):
-                F = _defgrad(G, (nodes + uu.reshape(N, 3))[ref_active_tets])
-                return np.linalg.det(F), F
-
-            def resid(uu):
-                J, F = eval_J(uu)
-                if J.min() <= 0:
-                    return None, J.min()
-                P = _stress(F, c10, c01, lam_h)
-                fall = asm.force(_element_forces(P, G, V), ndof)
-                return fall, J.min()
-
-            def newton(u0, s, s_prev):
-                uu = u0.copy()
-                inc = s * udf - s_prev * udf
-                uu[pidx] = s * udf[pidx]
-                # linear predictor for the free dofs
-                uu[free] += lin.solve(-(Kfp @ inc[pidx]))  # (initial factorisation: small-strain operator)
-                fall, jm = resid(uu)
+            def resid(XX, s):
+                fall = mdl.internal(XX)
                 if fall is None:
-                    return False, u0, 0, [], "predictor produced det(F) <= 0"
+                    return None
+                return fall - s * f_ext_full
+
+            def newton(X0, s, s_prev):
+                XX = X0.copy()
+                inc = np.zeros(ndof)
+                inc[pidx] = (s - s_prev) * udf_full[pidx]
+                XX[pidx] = s * udf_full[pidx]
+                flin = mdl.internal(inc, ref=True)
+                XX[free] += solver.solve(Kref, -flin[free] + (s - s_prev) * fx_free,
+                                         rtol=opts.predictor_rtol if kind != "direct" else cg_tol(), is_ref=True)
+                fall = resid(XX, s)
+                if fall is None:
+                    return False, X0, 0, [], "predictor produced det(F) <= 0"
                 R = fall[free]
-                ref = max(np.linalg.norm(R), np.linalg.norm(fall), 1e-300)
-                rn = np.linalg.norm(R)
+                ref = max(wn(R), wn(fall), wn(s * fx_free), 1e-300)
+                rn = wn(R)
                 h = [rn / ref]
                 it = 0
+                eta_prev, rn_prev = None, None
                 while h[-1] > opts.rtol and rn > f_floor:
                     if it >= opts.max_iter:
-                        return False, u0, it, h, "max iterations"
-                    J, F = eval_J(uu)
-                    A = _tangent(F, c10, c01, lam_h)
-                    Kt = asm.assemble(_element_matrices(A, G, V))
+                        return False, X0, it, h, "max iterations"
+                    Kt = mdl.tangent(XX)
+                    # Eisenstat-Walker forcing term (Krylov solvers only)
+                    if kind != "direct" and opts.inexact_newton:
+                        if eta_prev is None:
+                            eta = opts.eta_initial
+                        else:
+                            eta = opts.ew_gamma * (rn / rn_prev) ** opts.ew_alpha
+                            if opts.ew_gamma * eta_prev**opts.ew_alpha > 0.1:
+                                eta = max(eta, opts.ew_gamma * eta_prev**opts.ew_alpha)
+                        eta = float(np.clip(eta, 1e-12, opts.eta_max))
+                        # never solve more loosely than needed to reach rtol in one more step
+                        eta = min(eta, max(1e-12, 0.5 * opts.rtol * ref / max(rn, 1e-300)) if rn < 50 * opts.rtol * ref else eta)
+                    else:
+                        eta = 1e-10
                     try:
-                        du = nls.solve(Kt, -R)
+                        du = solver.solve(Kt, -R, rtol=eta)
                     except RuntimeError:
-                        return False, u0, it, h, "singular tangent"
+                        return False, X0, it, h, "singular tangent"
+                    eta_prev, rn_prev = eta, rn
                     alpha, ok = 1.0, False
                     for _ in range(opts.line_search_max + 1):
-                        ut = uu.copy()
+                        ut = XX.copy()
                         ut[free] += alpha * du
-                        ft, _jm = resid(ut)
+                        ft = resid(ut, s)
                         if ft is not None:
-                            rt = np.linalg.norm(ft[free])
+                            rt = wn(ft[free])
                             if rt < (1 - 1e-4 * alpha) * rn or rt <= f_floor:
                                 ok = True
                                 break
                         alpha *= 0.5
                     if not ok:
-                        return False, u0, it, h, "line search failed"
-                    uu, fall, R, rn = ut, ft, ft[free], rt
+                        return False, X0, it, h, "line search failed"
+                    XX, fall, R, rn = ut, ft, ft[free], rt
                     it += 1
                     h.append(rn / ref)
-                return True, uu, it, h, ""
+                return True, XX, it, h, ""
 
             base_ds = 1.0 / max(1, opts.n_load_steps)
             ds = base_ds
             s = 0.0
             attempts = 0
             max_attempts = 50 * max(1, opts.n_load_steps) + 2 ** (opts.max_halvings + 1)
+            # initial state: growth (if any) may make X=0 non-equilibrated; that is handled by the Newton loop
             while s < 1.0 - 1e-12:
                 attempts += 1
                 s_try = min(1.0, s + ds)
-                ok, u_new, it, h, why = newton(u, s_try, s)
+                ok, X_new, it, h, why = newton(X, s_try, s)
                 iters += it
                 if ok:
-                    u, s = u_new, s_try
+                    X, s = X_new, s_try
                     hist.extend(h)
                     n_steps_used += 1
                     ds = min(base_ds, ds * 2)
@@ -503,13 +578,26 @@ def solve_static(
                         break
             load_reached = s
             if converged is False and s == 0.0:
-                u = np.zeros(ndof)
-                u[pidx] = 0.0
-            fall, _ = resid(u) if converged or s > 0 else (np.zeros(ndof), 1.0)
+                X = np.zeros(ndof)
+            fall = resid(X, 0.0) if (converged or s > 0) else None
             reaction = fall if fall is not None else np.zeros(ndof)
+        info = solver.info()
+        info.update({
+            "n_free_dofs": int(nf),
+            "assembly_time_s": float(mdl.t_assemble),
+            "residual_time_s": float(mdl.t_residual),
+            "peak_rss_mb": float(_peak_rss_mb()),
+            "requested": opts.linear_solver,
+        })
+        solver_info.update(info)
+        solver_info["linear_solver_kind"] = kind
+        if mixed:
+            pressure = np.full(N, np.nan)
+            nodes_with_p = free_mask.reshape(N, ndn)[:, 3]
+            pressure[nodes_with_p] = X.reshape(N, ndn)[nodes_with_p, 3]
 
     # ---- post-processing ---------------------------------------------------------------------
-    disp = u.reshape(N, 3)
+    disp = X.reshape(N, ndn)[:, :3].copy()
     x_def = nodes + disp
     quality_active = check_mesh_quality(x_def, ref_active_tets) if len(active) else check_mesh_quality(x_def, tets[:0])
     inactive = np.flatnonzero(~tet_free)
@@ -522,14 +610,19 @@ def solve_static(
                 "straddling an osteotomy plane in a voxel mesh); they do not enter the solution"
             )
     min_j = float("nan")
+    Gall = None
     if len(active):
-        Gd = _Geom(nodes, ref_active_tets).G
-        min_j = float(np.linalg.det(_defgrad(Gd, x_def[ref_active_tets])).min())
+        Gd = _k.Geom(nodes, ref_active_tets).G
+        min_j = float(np.linalg.det(_k.defgrad(Gd, x_def[ref_active_tets])).min())
     vol_after = mesh.volume_by_label(x_def)
     if quality_active.n_inverted:
         warns.append(f"{quality_active.n_inverted} inverted element(s) among tets with free nodes after the solve")
     if not converged:
         warns.append("solver did not converge")
+    # J of every tet (reference tets are positively oriented: J = V_def / V_ref)
+    vref = signed_volumes(nodes, tets)
+    element_J = signed_volumes(x_def, tets) / np.where(vref != 0, vref, np.nan)
+    solver_info["wall_time_s"] = time.perf_counter() - t0
     return SolveResult(
         displacement=disp,
         converged=bool(converged),
@@ -544,7 +637,7 @@ def solve_static(
         volume_after=vol_after,
         wall_time_s=time.perf_counter() - t0,
         warnings=warns,
-        internal_force=reaction.reshape(N, 3),
+        internal_force=reaction.reshape(N, ndn)[:, :3].copy(),
         load_fraction_reached=float(load_reached),
         n_load_steps_used=n_steps_used,
         n_step_halvings=n_halv,
@@ -552,4 +645,8 @@ def solve_static(
         n_free_dofs=int(nf),
         n_active_tets=int(len(active)),
         linear_solver=lin_kind,
+        formulation=formulation,
+        pressure=pressure,
+        element_J=element_J,
+        solver_info=solver_info,
     )
