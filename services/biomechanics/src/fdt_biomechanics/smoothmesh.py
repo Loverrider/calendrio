@@ -497,23 +497,6 @@ def _build_smooth(lab, spacing, origin, direction, label_ids, h0, rc, rr, rh, gr
     # ---- surface seeds
     from skimage.measure import marching_cubes
 
-    def mc(vol, level=0.0, mask=None):
-        try:
-            v, f, _, _ = marching_cubes(vol, level, spacing=tuple(spacing[::-1]), mask=mask, allow_degenerate=False)
-        except (ValueError, RuntimeError):
-            return np.zeros((0, 3))
-        v = v[:, ::-1] + (F.off * spacing - 0.5 * spacing + 0.5 * spacing) - 0.0  # (z,y,x)->(x,y,z), + crop origin
-        return v
-
-    # marching_cubes returns coordinates relative to crop origin index 0 = voxel centre of crop[0]
-    def mc_world(vol, mask=None):
-        v = mc(vol, 0.0, mask)
-        return v + 0.0
-
-    # correct offset: crop index i corresponds to p = (off + i) * spacing
-    def to_world(v):
-        return v[:, ::-1] * 1.0 + F.off * spacing - F.off * spacing * 0 if False else v
-
     pts_list, cD_list, cI_list, cB_list = [], [], [], []
 
     def add(points, cD=False, cI=-1, cB=None):
@@ -535,7 +518,7 @@ def _build_smooth(lab, spacing, origin, direction, label_ids, h0, rc, rr, rh, gr
     # outer surface
     phiD = F.phiD
     pad = np.pad(phiD, 1, mode="constant", constant_values=-1.0)  # close the surface at the crop border
-    vD = marching_cubes_safe(marching_cubes, pad, spacing[::-1]) - spacing[::-1][::-1] * 0.0
+    vD = marching_cubes_safe(marching_cubes, pad, spacing[::-1])
     vD = vD[:, ::-1] + F.off * spacing - spacing  # undo the 1-voxel pad
     # keep only the part that belongs to the real domain: inside the box (crop touching the array border)
     vD = vD[F.phi_box(vD) > -1e-6]
@@ -604,7 +587,7 @@ def _build_smooth(lab, spacing, origin, direction, label_ids, h0, rc, rr, rh, gr
         tri = tri[vol > 1e-12 * hmin**3]
         return tri
 
-    fscale, dt = 1.2, 0.2
+    fscale, dt = 1.1, 0.1
     ttol, dptol = 0.1, 0.004
     p_last = None
     tets = None
