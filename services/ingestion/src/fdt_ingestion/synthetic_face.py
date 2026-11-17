@@ -333,8 +333,8 @@ class Anatomy:
         # mouth slit
         slit_h = 0.35 + 0.5 * 55.0 * np.sin(np.radians(p.mouth_open_deg)) * 0.5  # half-height grows with opening
         self._slit_z = -60.0
-        self._slit_rx = 29.0
-        P["slit"] = ell((0, -106, self._slit_z), (self._slit_rx, 12, slit_h))
+        self._slit_rx = 31.5
+        P["slit"] = ell((0, -106, self._slit_z), (self._slit_rx, 16, slit_h))
 
         def env(c: _Ctx):
             e = smin(c["p:scalp"], c["p:jaw"], 14.0)
@@ -352,14 +352,19 @@ class Anatomy:
             for sd in sides:
                 e = smin(e, c[f"p:auricle_{sd}"], 4.0)
                 e = smin(e, c[f"p:tragus_{sd}"], 2.0)
-            # carves
+            # smooth carves (resolvable shape features)
             e = smax(e, -c["p:nasal_root_notch"], 5.0)
             for sd in sides:
                 e = smax(e, -c[f"p:eye_dep_{sd}"], 6.0)
-                e = smax(e, -c[f"p:canal_{sd}"], 0.5)
-            e = smax(e, -c["pb:slit"], 0.3)
             return e
-        D["env_nf"] = env  # envelope without the nostril channels (used to label the nasal airway)
+        D["env_closed"] = env  # outer envelope WITHOUT slit, ear canals and nostrils (what a CT skin surface can follow)
+
+        def env_nf(c: _Ctx):
+            e = c["env_closed"]
+            for sd in sides:
+                e = smax(e, -c[f"p:canal_{sd}"], 0.5)
+            return smax(e, -c["pb:slit"], 0.3)
+        D["env_nf"] = env_nf  # envelope without the nostril channels (used to label the nasal airway)
 
         def env_final(c: _Ctx):
             e = c["env_nf"]
@@ -709,7 +714,7 @@ BONE_LABELS = (9, 10, 11, 12)
 
 # structure name -> solid used by sample_surface (boundary of the structure's own implicit solid)
 _STRUCT_SOLID = {
-    "skin": "env", "skull": "skull", "mandible": "mand_raw", "teeth_upper": "teeth_u", "teeth_lower": "teeth_l",
+    "skin": "env", "skin_outer": "env_closed", "skull": "skull", "mandible": "mand_raw", "teeth_upper": "teeth_u", "teeth_lower": "teeth_l",
     "brain": "brain", "cartilage_nasal": "cartilage", "tongue": "tongue", "muscle_masseter_l": "masseter_l",
     "muscle_masseter_r": "masseter_r", "muscle_temporalis_l": "temporalis_l", "muscle_temporalis_r": "temporalis_r",
     "air_nasal_cavity": "nasal_air", "air_sinus_maxillary_l": "sinus_l", "air_sinus_maxillary_r": "sinus_r",
@@ -840,7 +845,8 @@ class FacePhantom:
                        newton_iter: int = 6, tol: float = 1e-5):
         """Points and outward unit normals ON the exact zero set of the structure's implicit function.
 
-        structure: 'skin' (outer envelope), 'bone' (union of skull, mandible, teeth), or a label name
+        structure: 'skin' (outer envelope incl. lip slit, ear canals, nostrils), 'skin_outer' (envelope without those
+        sub-resolution carves: what a CT skin surface can follow), 'bone' (union of skull, mandible, teeth), or a label name
         ('skull', 'mandible', 'teeth_upper', 'teeth_lower', 'brain', 'cartilage_nasal', 'tongue', ...). For labels
         it is the boundary of the structure's OWN solid (before priority resolution against other structures).
         roi: optional (lo, hi) world box (mm) restricting the surface patch (also much faster).
@@ -881,6 +887,22 @@ class FacePhantom:
             lo, hi = (np.asarray(x, float) for x in roi)
             ok &= np.all((p >= lo - 1.0) & (p <= hi + 1.0), axis=1)
         return p[ok], g[ok] / gn[ok][:, None]
+
+    def project_to_surface(self, structure: str, points, newton_iter: int = 8):
+        """Newton-project points onto the zero set of the structure's implicit function (float64).
+        Returns (projected points, distance moved in mm). The distance approximates the point-to-surface distance
+        for points within ~1 mm of the surface (error << 1e-3 mm there)."""
+        F = self._fn(structure)
+        p = np.asarray(points, float).copy()
+        e = 0.01
+        eye = np.eye(3) * e
+        for _ in range(newton_iter):
+            nq = len(p)
+            allp = np.concatenate([p] + [p + eye[i] for i in range(3)] + [p - eye[i] for i in range(3)])
+            v = F(allp)
+            g = np.stack([(v[(1 + i) * nq:(2 + i) * nq] - v[(4 + i) * nq:(5 + i) * nq]) / (2 * e) for i in range(3)], 1)
+            p = p - (v[:nq] / np.maximum((g * g).sum(1), 1e-12))[:, None] * g
+        return p, np.linalg.norm(p - np.asarray(points, float), axis=1)
 
     def thickness_at(self, points, normals, structure: str = "bone", max_mm: float = 60.0, step: float = 0.05):
         """Analytic soft-tissue thickness: distance along -normal from each point (on the skin) to the first point

@@ -350,7 +350,7 @@ class WorkerSupervisor:
         self._last_retention = 0.0
 
     def slots(self) -> dict[str, str]:
-        d = {f"sim{i}": "simulation" for i in range(self.st.workers)}
+        d = {f"sim{i}": "simulation,registration" for i in range(self.st.workers)}
         d.update({f"ing{i}": "ingestion" for i in range(self.st.ingest_workers)})
         return d
 
@@ -383,9 +383,11 @@ class WorkerSupervisor:
                             self._launch(slot, kind)
                 if self.queue.reap_expired():
                     self.store.sweep_scratch()  # plaintext scratch of a killed worker's job goes away right after the reap
+                    self.store.sweep_unpublished()
                 if time.time() - last_sweep > 30:
                     last_sweep = time.time()
                     self.store.sweep_scratch()
+                    self.store.sweep_unpublished()
                 if time.time() - self._last_retention > self.st.retention_sweep_s:  # per-study retain_until may be set via API
                     self._last_retention = time.time()
                     erased = self.store.sweep_retention()

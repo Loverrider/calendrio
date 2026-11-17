@@ -28,7 +28,8 @@ from .jobs import JobCancelled, JobContext, JobError, JobQueue, dump_exception_s
 from .store import Store
 
 log = logging.getLogger("fdt_api.worker")
-DEFAULT_ENTRIES = {"ingestion": "fdt_api.pipelines:job_ingestion", "simulation": "fdt_api.pipelines:job_simulation"}
+DEFAULT_ENTRIES = {"ingestion": "fdt_api.pipelines:job_ingestion", "simulation": "fdt_api.pipelines:job_simulation",
+                   "registration": "fdt_api.registration:job_registration"}
 
 
 def _cap_blas_threads(n: int) -> None:

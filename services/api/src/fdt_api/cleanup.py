@@ -13,6 +13,13 @@ def cleanup_job_outputs(store: Store, job: dict) -> None:
     """Called after a running job was terminated on request. Never raises."""
     sid = job.get("study_id")
     try:
+        if job["kind"] == "registration":
+            child = (job.get("params") or {}).get("child_id")
+            row = store.study_row(child) if child else None
+            if row is not None and not row["published"]:
+                from .audit import Actor
+                store.erase_study(child, Actor.system("job-cleanup"), reason="registration_cancelled", wait_jobs_s=0)
+            return
         if not sid or not store.exists(sid):
             return
         if job["kind"] == "simulation":

@@ -111,6 +111,11 @@ MIGRATIONS: list[tuple[int, str, str]] = [
     );
     CREATE INDEX IF NOT EXISTS audit_study ON audit(study_id);
     """),
+    (3, "derived studies: parent link + staged (unpublished) state", """
+    ALTER TABLE studies ADD COLUMN parent_study_id TEXT;
+    ALTER TABLE studies ADD COLUMN published INTEGER NOT NULL DEFAULT 1;
+    CREATE INDEX IF NOT EXISTS studies_parent ON studies(parent_study_id);
+    """),
     (2, "job and study indexes for sweeps", """
     CREATE INDEX IF NOT EXISTS studies_retain ON studies(retain_until);
     CREATE INDEX IF NOT EXISTS jobs_lease ON jobs(status, lease_expires);
@@ -190,7 +195,7 @@ class Database:
         c.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, name TEXT NOT NULL, "
                   "applied_at TEXT NOT NULL)")
         applied: list[int] = []
-        for version, name, sql in MIGRATIONS:
+        for version, name, sql in sorted(MIGRATIONS):
             c.execute("BEGIN IMMEDIATE")
             try:
                 if c.execute("SELECT 1 FROM schema_migrations WHERE version=?", (version,)).fetchone():

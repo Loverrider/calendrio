@@ -514,6 +514,16 @@ class Transform:
                 h.update(c.digest().encode())
         return h.hexdigest()
 
+    def to_moving_to_fixed_matrix(self) -> np.ndarray:
+        """4x4 ``M`` with ``p_fixed = M[:3,:3] @ p_moving + M[:3,3]`` - the convention of ``fdt_registration.rigid`` / the API
+        (``RegistrationResult.matrix``). It is the exact inverse of this transform's fixed->moving matrix."""
+        return np.linalg.inv(self.to_matrix())
+
+    @classmethod
+    def from_moving_to_fixed_matrix(cls, matrix, kind: Optional[str] = None, provenance: Optional[dict] = None) -> "Transform":
+        """Build a fixed->moving ``Transform`` from a moving->fixed 4x4 (e.g. ``RegistrationResult.matrix`` of the API workflow)."""
+        return cls.from_matrix(np.linalg.inv(np.asarray(matrix, dtype=float).reshape(4, 4)), kind=kind, provenance=provenance)
+
     def summary(self) -> dict:
         s = {"kind": self.kind}
         if self.is_linear or (self.kind == "composite" and not self.is_deformable):

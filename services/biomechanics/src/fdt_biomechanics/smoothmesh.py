@@ -412,6 +412,44 @@ def _optimise(p, tets, proj: _Project, movable, f: _Fields, q_good=0.3, iters=15
     return p
 
 
+def _fix_slivers(p, tets, proj, size, thr=0.12, rounds=6, ntrial=14):
+    """Guarded random-perturbation repair of low-quality tets: the free nodes of every tet with scaled Jacobian
+    below ``thr`` are moved by trial displacements (fixed RNG) and a move is kept only if the worst quality of the
+    incident tets does not decrease (``q_good = 1``), constrained nodes are re-projected."""
+    n = len(p)
+    ptr, inc_tet = _incidence(tets, n)
+    rng = np.random.default_rng(12345)
+    cons = proj.constrained
+    for r in range(rounds):
+        sj = _min_sj(p[tets])
+        bad = np.flatnonzero(sj < thr)
+        if len(bad) == 0:
+            break
+        cand = np.unique(tets[bad])
+        cand = cand[~proj.cB[cand].any(axis=1)]
+        color = _color_nodes(tets, n, cand)
+        classes = [cand[color[cand] == c] for c in range(color[cand].max() + 1)]
+        for t in range(ntrial):
+            for cl in classes:
+                sj = _min_sj(p[tets])
+                # only nodes still touching a bad tet
+                cnt = ptr[cl + 1] - ptr[cl]
+                if len(cl) == 0:
+                    continue
+                d = rng.standard_normal((len(cl), 3))
+                d /= np.linalg.norm(d, axis=1, keepdims=True)
+                tgt = p[cl] + d * (0.3 * size(p[cl]))[:, None] * rng.uniform(0.2, 1.0, (len(cl), 1))
+                cm = cons[cl]
+                if cm.any():
+                    pp = p.copy()
+                    pp[cl] = tgt
+                    pp = proj(pp, sweeps=3, only=cl[cm])
+                    tgt = pp[cl]
+                ok, _, _, _ = _guarded_move(p, tets, ptr, inc_tet, cl, tgt, 1.0, sj)
+                p[cl[ok]] = tgt[ok]
+    return p
+
+
 # --------------------------------------------------------------------------------------------------
 def build_smooth_tet_mesh_from_labels(
     labels_zyx: np.ndarray,
@@ -621,12 +659,13 @@ def _build_smooth(lab, spacing, origin, direction, label_ids, h0, rc, rr, rh, gr
     tets = triangulate(p)
 
     # ---- clean-up: trim boundary slivers, largest component, drop unused nodes
-    for _ in range(3):
+    sliver_trim = 0.12
+    for _ in range(5):
         bf, owner = _boundary_faces(tets)
         sj = _min_sj(p[tets])
         bt = np.zeros(len(tets), bool)
         bt[owner] = True
-        bad = bt & (sj < 0.03)
+        bad = bt & (sj < sliver_trim)
         if not bad.any():
             break
         tets = tets[~bad]
@@ -674,8 +713,10 @@ def _build_smooth(lab, spacing, origin, direction, label_ids, h0, rc, rr, rh, gr
         movable &= ~proj.cB.any(axis=1)  # nodes on the array box planes stay (corner/edge nodes keep their seeds)
         p = _optimise(p, tets, proj, movable, F, q_good=0.3, iters=12)
         mat = F.material(p[tets].mean(axis=1))
-    # final snap pass of constrained nodes (guarded)
+    # final snap pass of constrained nodes (guarded), sliver repair, smoothing again
     p = _optimise(p, tets, proj, np.ones(len(p), bool) & ~proj.cB.any(axis=1), F, q_good=0.3, iters=6)
+    p = _fix_slivers(p, tets, proj, size)
+    p = _optimise(p, tets, proj, np.ones(len(p), bool) & ~proj.cB.any(axis=1), F, q_good=0.3, iters=4)
 
     # ---- validation
     tets, vol = _orient(p, tets)

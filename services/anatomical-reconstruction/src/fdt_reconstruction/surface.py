@@ -93,11 +93,19 @@ def maybe_decimate(vertices, faces, max_faces: int, target: int):
                                  f"{type(e).__name__}: {e}")
 
 
-def write_glb(vertices: np.ndarray, faces: np.ndarray, path: Path) -> GeometryStats:
-    """Write GLB (float32 positions, vertex normals) and return stats computed from exactly what was written."""
+def write_glb(vertices: np.ndarray, faces: np.ndarray, path: Path, vertex_attributes: Optional[dict] = None,
+              normals: Optional[np.ndarray] = None) -> GeometryStats:
+    """Write GLB (float32 positions, vertex normals, optional custom per-vertex attributes such as ``_THICKNESS``)
+    and return stats computed from exactly what was written. ``normals`` (area-weighted by the caller) override
+    trimesh's default vertex normals."""
     v32 = np.asarray(vertices, dtype=np.float32)
     m = trimesh.Trimesh(vertices=v32, faces=np.asarray(faces, dtype=np.int64), process=False)
-    _ = m.vertex_normals
+    if normals is not None:
+        m.vertex_normals = np.asarray(normals, dtype=np.float32)
+    else:
+        _ = m.vertex_normals
+    for k, a in (vertex_attributes or {}).items():
+        m.vertex_attributes[k] = np.asarray(a, dtype=np.float32)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     m.export(str(path), file_type="glb")
     v = v32.astype(np.float64)

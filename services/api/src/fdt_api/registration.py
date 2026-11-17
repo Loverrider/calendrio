@@ -1,8 +1,11 @@
-"""Registration jobs publish a new study atomically. Parent studies and originals stay immutable."""
+"""Registration jobs (run in the worker processes) publish a NEW, independently encrypted study atomically.
+
+Parent studies and originals stay immutable. The derived study is staged under its own data key with ``published=0`` (invisible
+to every list/access check), manifest last, and becomes visible in ONE DB transaction that also copies the parent's shares.
+Cancel / crash / failure before that transaction leave nothing visible and the staged files are crypto-erased."""
 from __future__ import annotations
 
-import shutil
-import tempfile
+import hashlib
 import time
 import uuid
 from pathlib import Path
@@ -10,7 +13,7 @@ from typing import Literal, Optional
 
 import numpy as np
 import SimpleITK as sitk
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from fdt_registration import (apply_transform, fit_landmarks, register_images, register_surfaces,
@@ -20,7 +23,9 @@ from fdt_schema import ProvenanceStep, QCIssue, RegistrationSummary
 
 from . import glb, pipelines
 from .jobs import JobError
-from .store import new_id, now_iso, sha256_file, write_json_atomic
+from .auth import Principal
+from .audit import Actor
+from .store import new_id, now_iso, sha256_file
 
 
 class RegistrationRequest(BaseModel):
@@ -128,16 +133,15 @@ def _estimate(ctx, store, study_id, manifest, body, workspace):
     elif body["method"] == "surface_icp":
         fl = _surface_layer(manifest, fixed.id, body["fixed_layer_id"])
         ml = _surface_layer(manifest, moving.id, body["moving_layer_id"])
-        fv, _ = glb.read_glb_mesh(store.study_dir(study_id) / fl.artifact)
-        mv, _ = glb.read_glb_mesh(store.study_dir(study_id) / ml.artifact)
+        fv, _ = glb.read_glb_mesh_bytes(store.read_bytes(study_id, fl.artifact))
+        mv, _ = glb.read_glb_mesh_bytes(store.read_bytes(study_id, ml.artifact))
         result = register_surfaces(mv, fv, initial=initial, max_iterations=body["max_iterations"],
                                    max_rms_mm=body["max_rms_mm"], min_overlap=body["min_overlap"],
                                    max_correspondence_mm=body["max_correspondence_mm"], check_cancel=checkpoint)
     else:
         from fdt_ingestion import ingest_paths
-        directory = store.study_dir(study_id)
-        original_files = pipelines._verify_originals(directory)
-        tree = pipelines._build_input_tree(directory, original_files, store.study_meta(study_id), workspace)
+        tree = workspace / "input"
+        pipelines._materialise_originals(store, study_id, store.study_meta(study_id), tree)  # decrypt + sha256 check
         ingested = ingest_paths([tree], workspace / "ingest")
         checkpoint()
         fi = transform_image_geometry(_image(ingested, fixed), _accumulated_transform(manifest, fixed.id))
@@ -154,38 +158,58 @@ def _estimate(ctx, store, study_id, manifest, body, workspace):
     return result, fixed, moving
 
 
-def _copy_and_transform(ctx, store, parent, child_id, result, fixed, moving, output, job_id):
-    parent_dir = store.study_dir(parent.study_id)
-    original_files = pipelines._verify_originals(parent_dir)
-    (output / "originals").mkdir(parents=True)
-    for original in original_files:
+def _copy_stored(ctx, store, parent_id, child_id, rel, mode=0o600, expect_sha=None):
+    """Re-encrypt one stored file from the parent's data key into the child's (streaming, never plaintext on disk)."""
+    sink = store.open_sink(child_id, rel, mode)
+    h = hashlib.sha256()
+    try:
+        for chunk in store.iter_chunks(parent_id, rel):
+            h.update(chunk)
+            sink.write(chunk)
+        if expect_sha is not None and h.hexdigest() != expect_sha:
+            raise JobError("an original no longer matches its recorded sha256: refusing to derive a study from modified data")
+        sink.commit()
+    except BaseException:
+        sink.abort()
+        raise
+    return h.hexdigest()
+
+
+def _build_child(ctx, store, parent, child_id, result, fixed, moving, job_id):
+    pid = parent.study_id
+    pmeta = store.study_meta(pid)
+    for rec in pmeta["originals"]:
         ctx.check_cancel()
-        shutil.copy2(original, output / "originals" / original.name)
-    for label in (parent_dir / "labels").glob("*.nii.gz"):
-        ctx.check_cancel()
-        (output / "labels").mkdir(exist_ok=True)
-        shutil.copy2(label, output / "labels" / label.name)
+        _copy_stored(ctx, store, pid, child_id, rec["file"], 0o400, rec["sha256"])
     child = parent.model_copy(deep=True)
     child.study_id, child.created_at = child_id, now_iso()
     # Simulations stay on their parent: their plans/results do not transfer to a changed alignment.
     child.simulations = []
     id_map = {layer.id: new_id() for layer in child.layers}
-    transformed_labels = {}
+    to_move: set[str] = set()
     for layer in child.layers:
         if moving.id not in layer.source_ids:
             continue
         if len(layer.source_ids) != 1:
             raise JobError("cannot move a fused layer supported by multiple sources independently")
         info = pipelines._layer_label_info(layer)
-        if info is not None and info[0] not in transformed_labels:
-            relative = info[0]
-            path = output / relative
-            if path.parent != output / "labels" or not path.is_file():
+        if info is not None:
+            if not info[0].startswith("labels/") or not store.has_file(pid, info[0]):
                 raise JobError("missing or invalid label volume for the moving source")
-            moved_image = transform_image_geometry(sitk.ReadImage(str(path)), result.matrix)
-            sitk.WriteImage(moved_image, str(path), True)
-            transformed_labels[relative] = sha256_file(path)
-    record = RegistrationSummary(parent_study_id=parent.study_id, fixed_source_id=fixed.id, moving_source_id=moving.id,
+            to_move.add(info[0])
+    transformed_labels = {}
+    for rel in store.list_files(pid, "labels"):
+        ctx.check_cancel()
+        if rel not in to_move:
+            _copy_stored(ctx, store, pid, child_id, rel)
+            continue
+        path = ctx.scratch / "moved" / Path(rel).name
+        store.get_to(pid, rel, path)
+        sitk.WriteImage(transform_image_geometry(sitk.ReadImage(str(path)), result.matrix), str(path), True)
+        transformed_labels[rel] = sha256_file(path)
+        store.put_file(child_id, rel, path)
+        path.unlink()
+    record = RegistrationSummary(parent_study_id=pid, fixed_source_id=fixed.id, moving_source_id=moving.id,
                                  input_sha256=[fixed.sha256, moving.sha256], **result.to_dict())
     for old_layer, layer in zip(parent.layers, child.layers):
         ctx.check_cancel()
@@ -194,25 +218,24 @@ def _copy_and_transform(ctx, store, parent, child_id, result, fixed, moving, out
         if not old_layer.artifact:
             continue
         layer.artifact = f"layers/{layer.id}.glb"
-        dest = output / layer.artifact
-        dest.parent.mkdir(parents=True, exist_ok=True)
         if moving.id not in old_layer.source_ids:
-            shutil.copy2(parent_dir / old_layer.artifact, dest)
+            store.put_bytes(child_id, layer.artifact, store.read_bytes(pid, old_layer.artifact))
             continue
-        attributes = glb.read_glb_attributes(parent_dir / old_layer.artifact)
+        attributes = glb.read_glb_attributes_bytes(store.read_bytes(pid, old_layer.artifact))
         vertices = apply_transform(attributes["POSITION"], result.matrix)
         extras = {key: value for key, value in attributes.items() if key.startswith("_")}
         if "_DISPLACEMENT" in extras:
             extras["_DISPLACEMENT"] = extras["_DISPLACEMENT"] @ result.matrix[:3, :3].T
-        glb.write_glb(dest, vertices, attributes["indices"], extra=extras)
+        data = glb.glb_bytes(vertices, attributes["indices"], extra=extras)
+        store.put_bytes(child_id, layer.artifact, data)
         layer.transform = (result.matrix @ np.asarray(old_layer.transform)).tolist()
         if layer.geometry_stats is not None:
             layer.geometry_stats.bbox_min_mm = vertices.min(axis=0).tolist()
             layer.geometry_stats.bbox_max_mm = vertices.max(axis=0).tolist()
-        params = {"registration_id": record.registration_id, "parent_study_id": parent.study_id,
+        params = {"registration_id": record.registration_id, "parent_study_id": pid,
                   "fixed_source_id": fixed.id, "moving_source_id": moving.id,
                   "matrix_moving_to_fixed_lps": result.matrix.tolist(), "method": result.method,
-                  "alignment_data_status": "ESTIMATED", "output_mesh_sha256": sha256_file(dest)}
+                  "alignment_data_status": "ESTIMATED", "output_mesh_sha256": hashlib.sha256(data).hexdigest()}
         info = pipelines._layer_label_info(old_layer)
         if info is not None:
             for step in reversed(old_layer.provenance):
@@ -235,43 +258,50 @@ def _copy_and_transform(ctx, store, parent, child_id, result, fixed, moving, out
     child.registrations.append(record)
     child.qc.issues.append(QCIssue(severity="WARNING", code="REGISTRATION_ESTIMATED",
                                    message="; ".join(record.warnings), source_id=moving.id))
-    meta = store.study_meta(parent.study_id)
-    meta.update(study_id=child_id, created_at=child.created_at, ingestion_job_id=job_id,
-                registration_parent_study_id=parent.study_id)
-    write_json_atomic(output / "study.json", meta)
-    write_json_atomic(output / "manifest.json", child.model_dump(mode="json"))
-    return record
+    pmeta.update(study_id=child_id, created_at=child.created_at, ingestion_job_id=job_id, registration_parent_study_id=pid)
+    store.write_study_meta(child_id, pmeta)
+    store.write_manifest(child)  # last file of the staged study
+    return record, child
+
+
+def _before_publish(ctx) -> None:
+    """Hook (no-op) between 'everything staged' and 'published'; the test-suite stretches it to kill/cancel the job here."""
 
 
 def run_registration(ctx, store, parent_id, child_id, body):
     manifest = store.read_manifest(parent_id)
     if manifest is None:
         raise JobError("the parent study is not ready")
-    with tempfile.TemporaryDirectory(prefix="fdt-register-", dir=store.root) as temporary:
-        workspace = Path(temporary)
-        result, fixed, moving = _estimate(ctx, store, parent_id, manifest, body, workspace)
-        ctx.update("writing registered study", 0.7)
-        output = workspace / "derived"
-        record = _copy_and_transform(ctx, store, manifest, child_id, result, fixed, moving, output, ctx.job_id)
-        ctx.check_cancel()
-        with store.lock(parent_id):
-            if not store.exists(parent_id):
-                raise JobError("the parent study was deleted")
-            output.replace(store.study_dir(child_id))
-        store.audit("registration_completed", child_id, parent_study_id=parent_id,
-                    registration_id=record.registration_id, job_id=ctx.job_id)
-        return {"study_id": child_id, "parent_study_id": parent_id, "registration_id": record.registration_id}
+    prow = store.study_row(parent_id)
+    if store.study_row(child_id) is not None:  # a retry of a failed job: start from a clean stage
+        store.erase_study(child_id, Actor.system("registration"), reason="registration_retry", wait_jobs_s=0)
+        store.db.run("DELETE FROM studies WHERE study_id=? AND status='deleted'", (child_id,))
+    result, fixed, moving = _estimate(ctx, store, parent_id, manifest, body, ctx.scratch)
+    ctx.update("writing registered study", 0.7)
+    store.create_study(prow["owner_id"], study_id=child_id, job_id=ctx.job_id, parent_id=parent_id, published=False,
+                       retain_until=prow["retain_until"])
+    record, child = _build_child(ctx, store, manifest, child_id, result, fixed, moving, ctx.job_id)
+    _before_publish(ctx)
+    ctx.check_cancel()
+    if not store.exists(parent_id):
+        raise JobError("the parent study was deleted")
+    store.publish_study(child_id, n_sources=len(child.sources), n_layers=len(child.layers), inherit_shares_from=parent_id)
+    store.audit.log(Actor(ctx.job["owner_id"], "registration-job", "system"), "registration_completed", study_id=child_id,
+                    object_type="study", object_id=child_id, parent_study_id=parent_id, registration_id=record.registration_id,
+                    job_id=ctx.job_id)
+    store.audit.log(Actor(ctx.job["owner_id"], "registration-job", "system"), "derived_study_created", study_id=child_id,
+                    object_type="study", object_id=child_id, parent_study_id=parent_id, shares_inherited=True)
+    return {"study_id": child_id, "parent_study_id": parent_id, "registration_id": record.registration_id}
 
 
-def install_routes(router, store, jobs):
+def job_registration(ctx, store, settings, params):
+    return run_registration(ctx, store, ctx.job["study_id"], params["child_id"], params["request"])
+
+
+def install_routes(router, *, store, queue, supervisor, audit, current, study_access, actor, remote):
     @router.post("/studies/{study_id}/registrations", status_code=202)
-    def create_registration(study_id: str, body: RegistrationRequest, request: Request):
-        try:
-            sid = str(uuid.UUID(study_id))
-        except ValueError:
-            raise HTTPException(404, "study not found") from None
-        if not store.exists(sid):
-            raise HTTPException(404, "study not found")
+    def create_registration(study_id: str, body: RegistrationRequest, request: Request, p: Principal = Depends(current)):
+        _row, _lvl, sid = study_access(request, study_id, p, "write", "registration_requested")
         manifest = store.read_manifest(sid)
         if manifest is None:
             raise HTTPException(409, "the study's ingestion has not finished")
@@ -288,8 +318,9 @@ def install_routes(router, store, jobs):
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         child_id, job_id = new_id(), new_id()
-        store.audit("registration_requested", sid, request.client.host if request.client else None,
-                    job_id=job_id, derived_study_id=child_id, method=body.method)
-        jobs.submit("registration", lambda ctx: run_registration(ctx, store, sid, child_id, data),
-                    sid, job_id, pool="simulation")
+        audit.log(actor(p), "registration_requested", study_id=sid, object_type="study", object_id=sid, remote=remote(request),
+                  job_id=job_id, derived_study_id=child_id, method=body.method)
+        queue.submit("registration", study_id=sid, owner_id=p.user_id, job_id=job_id,
+                     params={"child_id": child_id, "request": data})
+        supervisor.ensure_started()
         return {"derived_study_id": child_id, "job_id": job_id}

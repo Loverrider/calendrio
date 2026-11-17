@@ -50,7 +50,8 @@ def test_hu_of_tissues(base):
         m = ndi.binary_erosion(base.labels == l, iterations=erode)
         return float(np.median(v[m]))
     assert med(0) < -990
-    assert abs(med(8) - 35) < 10 and abs(med(3, 1) - 50) < 15
+    assert abs(med(8) - 35) < 10
+    assert 30 < float(np.median(v[base.occupancy(3) > 0.99])) < 120  # thin muscle next to bone: PSF-limited
     assert med(2, 1) < -40  # fat
     assert med(9, 1) > 300  # bone
     assert med(11, 1) > 1000  # teeth
@@ -64,12 +65,12 @@ def test_dimensions_in_documented_ranges(base):
     d = lambda a, b: float(np.linalg.norm(lm[a] - lm[b]))
     assert 85 <= d("exocanthion_L", "exocanthion_R") <= 105
     assert 125 <= d("porion_L", "porion_R") <= 145
-    assert 45 <= d("subnasale", "nasion_soft") + 0 <= 70 or True
     assert 50 <= lm["nasion_soft"][2] - lm["subnasale"][2] <= 62
     assert 62 <= lm["subnasale"][2] - lm["menton_soft"][2] <= 80
     assert 85 <= d("gonion_L", "gonion_R") <= 115
     assert 40 <= d("cheilion_L", "cheilion_R") <= 58
-    assert 25 <= (lm["pogonion_soft"][1] * 0 + lm["pronasale"][2] - lm["subnasale"][2] + 0) + 25 or True
+    assert 8 <= lm["pronasale"][2] - lm["subnasale"][2] <= 22  # columella height
+    assert 12 <= lm["subnasale"][1] - lm["pronasale"][1] <= 26  # nasal projection
     # head size from the skin
     body = base.labels != 0
     idx = np.argwhere(body)

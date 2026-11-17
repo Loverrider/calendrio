@@ -152,7 +152,11 @@ def read_glb_mesh_bytes(data: bytes) -> tuple[np.ndarray, np.ndarray]:
 
 
 def read_glb_attributes(path: Path) -> dict[str, np.ndarray]:
-    doc, binb = parse_glb(Path(path).read_bytes())
+    return read_glb_attributes_bytes(Path(path).read_bytes())
+
+
+def read_glb_attributes_bytes(data: bytes) -> dict[str, np.ndarray]:
+    doc, binb = parse_glb(data)
     prim = doc["meshes"][0]["primitives"][0]
     out = {k: read_accessor(doc, binb, i) for k, i in prim["attributes"].items()}
     out["indices"] = read_accessor(doc, binb, prim["indices"]).astype(np.int64).reshape(-1, 3)

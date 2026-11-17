@@ -77,6 +77,7 @@ class StudyListItem(BaseModel):
     access: Optional[str] = None
     owner: Optional[str] = None
     retain_until: Optional[str] = None
+    parent_study_id: Optional[str] = None
 
 
 class JobOut(BaseModel):
@@ -716,7 +717,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return resp
 
     from .registration import install_routes
-    install_routes(prot, store, jobs)
+    install_routes(prot, store=store, queue=queue, supervisor=supervisor, audit=audit, current=current,
+                   study_access=study_access, actor=actor, remote=remote)
 
     app.include_router(api)
     app.include_router(prot)

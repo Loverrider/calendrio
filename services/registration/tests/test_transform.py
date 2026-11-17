@@ -109,3 +109,17 @@ def test_transform_landmarks_default_direction_is_moving_to_fixed():
     fixed_pt = np.array([5.0, -3, 2])
     moving_pt = T.apply_to_points(fixed_pt)
     np.testing.assert_allclose(transform_landmarks({"a": moving_pt}, T)["a"], fixed_pt, atol=1e-12)
+
+
+def test_workflow_convention_conversion_both_ways():
+    """API/workflow matrices are moving->fixed; Transform is fixed->moving. They are exact inverses."""
+    from fdt_registration import apply_transform
+
+    M_mf = Transform.rigid(rotvec_deg=[3, -7, 20], t=[8.0, -12.0, 4.0]).to_matrix()  # p_fixed = R p_moving + t
+    T = Transform.from_moving_to_fixed_matrix(M_mf)
+    p_moving = np.array([[10.0, 5.0, -3.0], [0.0, 0.0, 0.0]])
+    p_fixed = apply_transform(p_moving, M_mf)  # workflow layer
+    np.testing.assert_allclose(T.apply_to_points(p_moving, direction="moving_to_fixed"), p_fixed, atol=1e-10)
+    np.testing.assert_allclose(T.apply_to_points(p_fixed), p_moving, atol=1e-10)  # fixed -> moving
+    np.testing.assert_allclose(T.to_moving_to_fixed_matrix(), M_mf, atol=1e-12)
+    assert T.kind == "rigid"

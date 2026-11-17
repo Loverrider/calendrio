@@ -7,6 +7,7 @@ from typing import Callable, Optional
 import numpy as np
 import SimpleITK as sitk
 
+from .intensity import _matrix_of
 from .rigid import RegistrationResult, apply_transform, validate_rigid
 
 
@@ -21,13 +22,7 @@ def transform_image_geometry(image: sitk.Image, matrix) -> sitk.Image:
 
 
 def _matrix(transform) -> np.ndarray:
-    o = np.asarray(transform.TransformPoint((0.0, 0.0, 0.0)))
-    m = np.eye(4)
-    m[:3, 3] = o
-    for i in range(3):
-        p = np.eye(3)[i]
-        m[:3, i] = np.asarray(transform.TransformPoint(tuple(p))) - o
-    return validate_rigid(m)
+    return validate_rigid(_matrix_of(transform))  # shared probe (intensity.py)
 
 
 def _prepare(image):

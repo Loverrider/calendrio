@@ -11,6 +11,8 @@ from typing import Callable, Optional
 import numpy as np
 from scipy.spatial import cKDTree
 
+from .landmarks import _kabsch
+
 
 @dataclass
 class RegistrationResult:
@@ -55,16 +57,12 @@ def apply_transform(points, matrix) -> np.ndarray:
 def _fit(moving: np.ndarray, fixed: np.ndarray) -> np.ndarray:
     if moving.shape != fixed.shape:
         raise ValueError("paired landmarks must have the same shape")
-    cm, cf = moving.mean(axis=0), fixed.mean(axis=0)
-    a, b = moving - cm, fixed - cf
+    a, b = moving - moving.mean(axis=0), fixed - fixed.mean(axis=0)
     if np.linalg.matrix_rank(a, tol=1e-8) < 2 or np.linalg.matrix_rank(b, tol=1e-8) < 2:
         raise ValueError("landmarks must not be coincident or collinear")
-    u, _, vt = np.linalg.svd(a.T @ b)
-    correction = np.eye(3)
-    correction[2, 2] = np.linalg.det(vt.T @ u.T)
-    r = vt.T @ correction @ u.T
+    r, _, t = _kabsch(moving, fixed, np.full(len(moving), 1.0 / len(moving)))  # shared SVD (landmarks.py)
     m = np.eye(4)
-    m[:3, :3], m[:3, 3] = r, cf - r @ cm
+    m[:3, :3], m[:3, 3] = r, t
     return validate_rigid(m)
 
 

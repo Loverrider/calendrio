@@ -173,9 +173,10 @@ class Store:
 
     def exists(self, study_id: str) -> bool:
         r = self.study_row(study_id)
-        return bool(r) and r["status"] not in ("deleting", "deleted")
+        return bool(r) and r["status"] not in ("deleting", "deleted") and bool(r["published"])
 
-    def create_study(self, owner_id: str, study_id: Optional[str] = None, *, job_id: Optional[str] = None) -> str:
+    def create_study(self, owner_id: str, study_id: Optional[str] = None, *, job_id: Optional[str] = None,
+                     parent_id: Optional[str] = None, published: bool = True, retain_until: Optional[str] = None) -> str:
         sid = study_id or new_id()
         encrypted = self.st.encryption == "required"
         wrapped, kid, key_id = None, None, None
@@ -185,13 +186,14 @@ class Store:
             wrapped, kid = crypto.wrap_key(self.master, dk, sid)
             key_id = dk.kid.hex()
             self._dk_cache[sid] = dk
-        retain = None
-        if self.st.retention_days:
+        retain = retain_until
+        if retain is None and self.st.retention_days:
             retain = (datetime.now(timezone.utc) + timedelta(days=self.st.retention_days)).isoformat()
         with self.db.tx() as c:
             c.execute("INSERT INTO studies(study_id,owner_id,created_at,status,retain_until,encrypted,wrapped_key,master_kid,"
-                      "key_id,ingestion_job_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                      (sid, owner_id, now_iso(), "uploading", retain, 1 if encrypted else 0, wrapped, kid, key_id, job_id))
+                      "key_id,ingestion_job_id,parent_study_id,published) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (sid, owner_id, now_iso(), "uploading", retain, 1 if encrypted else 0, wrapped, kid, key_id, job_id,
+                       parent_id, 1 if published else 0))
         d = self.study_dir(sid)
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
         (d / "originals").mkdir(exist_ok=True, mode=0o700)
@@ -339,7 +341,7 @@ class Store:
     def access_level(self, study_id: str, p: Principal) -> Optional[str]:
         """``owner`` | ``write`` | ``read`` | ``admin`` | None. Viewers never get more than ``read``."""
         row = self.study_row(study_id)
-        if row is None or row["status"] in ("deleting", "deleted"):
+        if row is None or row["status"] in ("deleting", "deleted") or not row["published"]:
             return None
         if row["owner_id"] == p.user_id:
             return "owner" if p.can_write else "read"
@@ -372,10 +374,10 @@ class Store:
     def list_studies(self, p: Principal) -> list[dict]:
         if p.is_admin:
             rows = self.db.all("SELECT s.*, u.username owner_name FROM studies s JOIN users u ON u.id=s.owner_id "
-                               "WHERE s.status NOT IN ('deleting','deleted') ORDER BY s.created_at DESC")
+                               "WHERE s.status NOT IN ('deleting','deleted') AND s.published=1 ORDER BY s.created_at DESC")
         else:
             rows = self.db.all(
-                "SELECT s.*, u.username owner_name FROM studies s JOIN users u ON u.id=s.owner_id WHERE s.status NOT IN ('deleting','deleted') AND "
+                "SELECT s.*, u.username owner_name FROM studies s JOIN users u ON u.id=s.owner_id WHERE s.status NOT IN ('deleting','deleted') AND s.published=1 AND "
                 "(s.owner_id=? OR s.study_id IN (SELECT study_id FROM study_shares WHERE user_id=?)) ORDER BY s.created_at DESC",
                 (p.user_id, p.user_id))
         out = []
@@ -388,7 +390,30 @@ class Store:
                     ("ready" if j and j["status"] == "succeeded" else "failed")
             out.append({"study_id": r["study_id"], "created_at": r["created_at"], "n_sources": r["n_sources"],
                         "n_layers": r["n_layers"], "status": status, "access": self.access_level(r["study_id"], p),
-                        "owner": r["owner_name"], "retain_until": r["retain_until"]})
+                        "owner": r["owner_name"], "retain_until": r["retain_until"],
+                        "parent_study_id": r["parent_study_id"]})
+        return out
+
+    # ------------------------------------------------------------------ derived studies (staged, then published atomically)
+    def publish_study(self, study_id: str, *, n_sources: int, n_layers: int, inherit_shares_from: Optional[str] = None) -> None:
+        """ONE transaction makes a staged study visible: status ready + shares copied from the parent. Before it, the study
+        does not exist for anybody (list/access/exists all require published=1)."""
+        with self.db.tx() as c:
+            c.execute("UPDATE studies SET published=1, status='ready', n_sources=?, n_layers=? WHERE study_id=? AND status='uploading'",
+                      (n_sources, n_layers, study_id))
+            if inherit_shares_from:
+                c.execute("INSERT OR IGNORE INTO study_shares(study_id,user_id,permission,granted_by,created_at) "
+                          "SELECT ?, user_id, permission, granted_by, ? FROM study_shares WHERE study_id=?",
+                          (study_id, now_iso(), inherit_shares_from))
+
+    def sweep_unpublished(self) -> list[str]:
+        """Crypto-erase staged derived studies whose registration job is no longer queued/running (crash, cancel, failure)."""
+        out = []
+        for r in self.db.all("SELECT study_id, ingestion_job_id FROM studies WHERE published=0 AND status NOT IN ('deleted','deleting')"):
+            j = self.db.one("SELECT status FROM jobs WHERE job_id=?", (r["ingestion_job_id"],)) if r["ingestion_job_id"] else None
+            if j is None or j["status"] not in ("queued", "running"):
+                if self.erase_study(r["study_id"], Actor.system("sweeper"), reason="unpublished_derived_study", wait_jobs_s=0):
+                    out.append(r["study_id"])
         return out
 
     # ------------------------------------------------------------------ sharing / retention
