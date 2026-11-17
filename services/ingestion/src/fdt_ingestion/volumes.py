@@ -9,11 +9,50 @@ import SimpleITK as sitk
 from .context import LABEL_HINT, Ctx, Item
 from .sniff import sha256_file
 
-_FMT = {"nifti": "NIFTI", "nrrd": "NRRD", "mha": "METAIMAGE"}
+# fdt_schema.SourceFormat has no GIPL member: GIPL files are labelled METAIMAGE (a generic ITK-readable single-file
+# volume) and keep ``native_format: "GIPL"`` in their metadata plus an INFO issue GIPL_FORMAT_LABEL.
+_FMT = {"nifti": "NIFTI", "nrrd": "NRRD", "mha": "METAIMAGE", "gipl": "METAIMAGE"}
 
 
-def read_sitk(path: Path) -> sitk.Image:
+def read_sitk(path: Path, fmt_key: str | None = None) -> sitk.Image:
+    if fmt_key == "gipl" and not path.name.lower().endswith((".gipl", ".gipl.gz")):
+        # ITK picks the GIPL reader by file extension: expose the content under a proper name in a temp dir
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            link = Path(td) / ("input.gipl.gz" if path.read_bytes()[:2] == b"\x1f\x8b" else "input.gipl")
+            link.symlink_to(path.resolve())
+            return sitk.ReadImage(str(link))
     return sitk.ReadImage(str(path))
+
+
+def _gipl_payload_bytes(path: Path) -> int:
+    """Decompressed file size minus the 256-byte GIPL header (ITK does not detect a truncated payload)."""
+    import gzip
+
+    if path.read_bytes()[:2] == b"\x1f\x8b":
+        n = 0
+        with gzip.open(path, "rb") as f:
+            while chunk := f.read(1 << 24):
+                n += len(chunk)
+    else:
+        n = path.stat().st_size
+    return n - 256
+
+
+def _gipl_meta(path: Path) -> dict:
+    """Header fields of a (gzipped) GIPL file: dims, voxel size (mm), ITK image type code."""
+    import gzip
+    import struct
+
+    op = gzip.open if path.read_bytes()[:2] == b"\x1f\x8b" else open
+    with op(path, "rb") as f:
+        h = f.read(256)
+    dims = struct.unpack(">4H", h[0:8])
+    img_type = struct.unpack(">H", h[8:10])[0]
+    vox = struct.unpack(">4f", h[10:26])
+    return {"native_format": "GIPL", "gipl_dims": list(dims), "gipl_image_type": img_type,
+            "gipl_voxel_size_mm": [round(float(v), 6) for v in vox]}
 
 
 def _nifti_meta(path: Path, ctx: Ctx, sid_holder: list) -> tuple[dict, list[str]]:
@@ -73,7 +112,7 @@ def ingest_image_file(ctx: Ctx, item: Item, fmt_key: str) -> None:
     size = path.stat().st_size
     fmt = _FMT[fmt_key]
     try:
-        img = read_sitk(path)
+        img = read_sitk(path, fmt_key)
         warnings: list[str] = []
         meta: dict = {}
         members: list[str] = []
@@ -85,6 +124,16 @@ def ingest_image_file(ctx: Ctx, item: Item, fmt_key: str) -> None:
             if "space" not in meta and "space_directions" not in meta:
                 ctx.issue("INFO", "NRRD_SPACE_MISSING", f"{item.base}: NRRD has no space declaration; "
                           "reader convention (LPS) assumed")
+        elif fmt_key == "gipl":
+            meta = _gipl_meta(path)
+            have, need = _gipl_payload_bytes(path), int(sitk.GetArrayViewFromImage(img).nbytes)
+            if have < need:
+                raise ValueError(f"truncated GIPL payload: {have} bytes present, {need} expected")
+            ctx.issue("INFO", "GIPL_FORMAT_LABEL", f"{item.base}: GIPL has no schema enum value; labelled METAIMAGE "
+                      "(native_format=GIPL kept in metadata)")
+            ctx.issue("WARNING", "GIPL_ORIENTATION_ASSUMED", f"{item.base}: GIPL stores no direction/origin; ITK "
+                      "convention (identity direction, LPS, origin as stored) is assumed, so the physical frame is "
+                      "arbitrary and is NOT registered to any other scan")
         else:
             meta = _mha_header(path)
             edf = meta.get("ElementDataFile")

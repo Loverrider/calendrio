@@ -18,7 +18,7 @@ from .volumes import _parse_error, ingest_image_file
 MAX_ARCHIVE_DEPTH = 3
 _ARCHIVE_KEYS = ("zip", "tar")
 _MESH_KEYS = ("glb", "gltf", "obj", "ply", "stl", "vtk", "vtu", "vtp", "msh")
-_IMAGE_KEYS = ("nifti", "nrrd", "mha")
+_IMAGE_KEYS = ("nifti", "nrrd", "mha", "gipl")
 
 
 def _expand(ctx: Ctx, paths: Iterable[Path]) -> list[tuple[Item, str]]:

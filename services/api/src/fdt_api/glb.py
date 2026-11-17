@@ -37,6 +37,16 @@ def _pad4(b: bytes, fill: bytes) -> bytes:
 def write_glb(path: Path, vertices: np.ndarray, faces: np.ndarray, normals: Optional[np.ndarray] = None,
               extra: Optional[dict] = None) -> None:
     """Write a GLB. ``extra``: ``{"_DISPLACEMENT": (N,3), "_UNCERTAINTY": (N,)}`` custom float32 attributes."""
+    data = glb_bytes(vertices, faces, normals, extra)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+
+
+def glb_bytes(vertices: np.ndarray, faces: np.ndarray, normals: Optional[np.ndarray] = None,
+              extra: Optional[dict] = None) -> bytes:
+    """GLB as bytes (the caller encrypts them: no plaintext file needs to exist)."""
     pos = np.ascontiguousarray(vertices, dtype="<f4")
     idx = np.ascontiguousarray(faces, dtype="<u4").reshape(-1, 3)
     n = len(pos)
@@ -87,13 +97,8 @@ def write_glb(path: Path, vertices: np.ndarray, faces: np.ndarray, normals: Opti
     js = _pad4(json.dumps(doc, separators=(",", ":")).encode(), b" ")
     binb = b"".join(chunks)
     total = 12 + 8 + len(js) + 8 + len(binb)
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(str(path) + ".tmp")
-    with open(tmp, "wb") as f:
-        f.write(struct.pack("<4sII", b"glTF", 2, total))
-        f.write(struct.pack("<I4s", len(js), b"JSON") + js)
-        f.write(struct.pack("<I4s", len(binb), b"BIN\x00") + binb)
-    tmp.replace(path)
+    return (struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I4s", len(js), b"JSON") + js
+            + struct.pack("<I4s", len(binb), b"BIN\x00") + binb)
 
 
 def parse_glb(data: bytes) -> tuple[dict, bytes]:
@@ -135,7 +140,11 @@ def read_accessor(doc: dict, binb: bytes, index: int) -> np.ndarray:
 
 def read_glb_mesh(path: Path) -> tuple[np.ndarray, np.ndarray]:
     """(vertices float32 (N,3), faces int64 (M,3)) of the first primitive, order preserved."""
-    doc, binb = parse_glb(Path(path).read_bytes())
+    return read_glb_mesh_bytes(Path(path).read_bytes())
+
+
+def read_glb_mesh_bytes(data: bytes) -> tuple[np.ndarray, np.ndarray]:
+    doc, binb = parse_glb(data)
     prim = doc["meshes"][0]["primitives"][0]
     verts = read_accessor(doc, binb, prim["attributes"]["POSITION"]).astype(np.float32)
     faces = read_accessor(doc, binb, prim["indices"]).astype(np.int64).reshape(-1, 3)

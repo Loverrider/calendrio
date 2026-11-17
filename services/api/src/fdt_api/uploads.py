@@ -1,10 +1,12 @@
-"""Streaming multipart upload to disk (never holds a whole file in memory) with a hard size cap."""
+"""Streaming multipart upload to disk (never holds a whole file in memory) with a hard size cap. Each file part is
+encrypted on the fly (chunked AES-256-GCM) while its plaintext sha256 is computed; no plaintext ever touches the disk."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
+import time
 import uuid
-from pathlib import Path
 
 from fastapi import HTTPException, Request
 try:
@@ -13,22 +15,25 @@ except ImportError:  # older python-multipart
     from multipart.multipart import MultipartParser, parse_options_header
 from starlette.concurrency import run_in_threadpool
 
-from .store import flat_name, sanitize_relpath
+from .store import Store, sanitize_relpath
 
 
 class _Part:
-    def __init__(self, tmp: Path, rel: str):
-        self.tmp, self.rel = tmp, rel
-        self.fh = open(tmp, "wb")
+    def __init__(self, store: Store, study_id: str, rel: str):
+        self.rel = rel
+        self.logical = f"originals/orig-{uuid.uuid4().hex}"
+        self.sink = store.open_sink(study_id, self.logical, mode=0o400)  # immutable once committed
         self.h = hashlib.sha256()
         self.size = 0
+        self.done = False
 
 
-async def receive_files(request: Request, originals: Path, max_bytes: int) -> tuple[list[dict], dict]:
-    """Stream ``files`` parts into ``originals``. Returns (records, {flat_name: relpath}).
+async def receive_files(request: Request, store: Store, study_id: str, max_bytes: int,
+                        timeout_s: float = 3600.0, idle_s: float = 60.0) -> list[dict]:
+    """Stream ``files`` parts into ``studies/<id>/originals`` (encrypted, chmod 0400).
 
-    Records: ``{"sha256", "size", "relpath", "path"}``. Files are renamed ``<sha256>_<flatname>`` and chmod 0444.
-    Raises HTTPException 413 (cap exceeded) / 400 / 415."""
+    Returns records ``{"file": logical path, "sha256": plaintext sha256, "size", "relpath": uploaded relative name}``.
+    Raises HTTPException 413 (cap exceeded) / 400 / 408 (too slow) / 415."""
     ctype = request.headers.get("content-type", "")
     main, opts = parse_options_header(ctype)
     if main != b"multipart/form-data" or b"boundary" not in opts:
@@ -36,7 +41,6 @@ async def receive_files(request: Request, originals: Path, max_bytes: int) -> tu
     cl = request.headers.get("content-length")
     if cl and cl.isdigit() and int(cl) > max_bytes + 1_000_000:
         raise HTTPException(413, f"upload exceeds the limit of {max_bytes // (1 << 20)} MB (FDT_MAX_UPLOAD_MB)")
-    originals.mkdir(parents=True, exist_ok=True)
     parts: list[_Part] = []
     st: dict = {"cur": None, "hf": b"", "hv": b"", "headers": {}}
 
@@ -58,21 +62,22 @@ async def receive_files(request: Request, originals: Path, max_bytes: int) -> tu
         _v, p = parse_options_header(cd)
         if p.get(b"name") == b"files" and b"filename" in p:
             rel = sanitize_relpath(p[b"filename"].decode("utf-8", "replace"))
-            st["cur"] = _Part(originals / f".incoming-{uuid.uuid4().hex}", rel)
+            st["cur"] = _Part(store, study_id, rel)
             parts.append(st["cur"])
 
     def on_part_data(data, start, end):
         cur = st["cur"]
         if cur is not None:
             chunk = data[start:end]
-            cur.fh.write(chunk)
+            cur.sink.write(chunk)
             cur.h.update(chunk)
             cur.size += len(chunk)
 
     def on_part_end():
         cur = st["cur"]
         if cur is not None:
-            cur.fh.close()
+            cur.sink.commit()  # finalises the last (final-flagged) encrypted chunk, fsync, chmod 0400, atomic rename
+            cur.done = True
             st["cur"] = None
 
     parser = MultipartParser(opts[b"boundary"], {
@@ -83,15 +88,26 @@ async def receive_files(request: Request, originals: Path, max_bytes: int) -> tu
     def cleanup():
         for p in parts:
             try:
-                p.fh.close()
-                if p.tmp.exists():
-                    p.tmp.unlink()
+                if p.done:
+                    store.remove_file(study_id, p.logical)
+                else:
+                    p.sink.abort()
             except OSError:
                 pass
 
     total = 0
+    t0 = time.monotonic()
     try:
-        async for chunk in request.stream():
+        it = request.stream().__aiter__()
+        while True:
+            try:
+                chunk = await asyncio.wait_for(it.__anext__(), timeout=idle_s)
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                raise HTTPException(408, f"upload stalled: no data received for {idle_s:g} s") from None
+            if time.monotonic() - t0 > timeout_s:
+                raise HTTPException(408, f"upload exceeded the time limit of {timeout_s:g} s (FDT_UPLOAD_TIMEOUT_S)")
             total += len(chunk)
             if total > max_bytes + 1_000_000:
                 raise HTTPException(413, f"upload exceeds the limit of {max_bytes // (1 << 20)} MB (FDT_MAX_UPLOAD_MB)")
@@ -107,16 +123,4 @@ async def receive_files(request: Request, originals: Path, max_bytes: int) -> tu
         raise HTTPException(400, f"malformed multipart body: {type(e).__name__}") from e
     if not parts:
         raise HTTPException(400, "no files were uploaded (multipart field 'files', repeated)")
-    records, names = [], {}
-    for p in parts:
-        sha = p.h.hexdigest()
-        flat = f"{sha}_{flat_name(p.rel)}"
-        dest = originals / flat
-        if dest.exists():  # identical bytes under the same name: keep the existing read-only original
-            p.tmp.unlink()
-        else:
-            os.replace(p.tmp, dest)
-            os.chmod(dest, 0o444)
-        names[flat] = p.rel
-        records.append({"sha256": sha, "size": p.size, "relpath": p.rel, "path": dest})
-    return records, names
+    return [{"file": p.logical, "sha256": p.h.hexdigest(), "size": p.size, "relpath": p.rel} for p in parts]
