@@ -6,6 +6,10 @@ import { fibreGroom, generateGroom, renderBudget } from './fibreGroom';
 import { groomSurface } from './groomSurface';
 import type { GroomData } from './groom';
 import { renderPortrait } from './renderPortrait';
+import {
+  benchCameraPosition, benchEnabled, cameraFovDeg, cameraTarget, homeDistanceFor, minHomeDistance, widthFitFactor, yawFromTheta,
+} from './benchCamera';
+import type { BenchInfo, BenchRenderOptions, PartedBench } from './benchCamera';
 import { demoHair } from './hairProfile';
 import type { HairProfile } from './hairProfile';
 import { analyze } from './vision';
@@ -22,6 +26,14 @@ export async function createHead(photos: Photos, progress: (message: string) => 
 const viewPositions: Record<ViewAngle, number> = {
   front: 0, right: -Math.PI / 2, left: Math.PI / 2, back: Math.PI,
 };
+const viewElevation = .034;
+
+const blobToDataUrl = (blob: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result as string);
+  reader.onerror = () => reject(reader.error ?? new Error('Impossibile leggere il PNG.'));
+  reader.readAsDataURL(blob);
+});
 
 function stageLights(scene: THREE.Scene) {
   scene.add(new THREE.HemisphereLight('#fff5e8', '#b38a67', 2.3));
@@ -35,7 +47,7 @@ function stageLights(scene: THREE.Scene) {
 
 export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, onContextLost: () => void) {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(31, 1, .05, 30);
+  const camera = new THREE.PerspectiveCamera(cameraFovDeg, 1, .05, 30);
   const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
   const budget = renderBudget(renderer);
   renderer.setPixelRatio(budget.pixelRatio);
@@ -76,7 +88,7 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
   };
 
   const controls = new OrbitControls(camera, renderer.domElement);
-  controls.target.set(0, .603, -.10);
+  controls.target.set(...cameraTarget);
   controls.enablePan = false;
   controls.enableDamping = false;
   controls.minPolarAngle = .36;
@@ -100,7 +112,7 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
     stopMotion();
     onOrbit();
   };
-  const homeDistance = () => Math.max(3.72, 2.55 * host.clientHeight / Math.max(1, host.clientWidth));
+  const homeDistance = () => Math.max(minHomeDistance, widthFitFactor * host.clientHeight / Math.max(1, host.clientWidth));
   camera.position.set(-1.30, .73, homeDistance());
   controls.update();
   controls.addEventListener('change', render);
@@ -116,7 +128,8 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
   observer.observe(host);
   resize();
 
-  return {
+  let benchHook: PartedBench | undefined;
+  const viewer = {
     async setHair(profile: HairProfile, engine: HairEngine) {
       lifetime.signal.throwIfAborted();
       update?.abort();
@@ -157,7 +170,8 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
       head.setLegacyTaper(engine === 'legacy');
       render();
     },
-    async exportPortrait(progress: (message: string) => void, signal: AbortSignal) {
+    async exportPortrait(progress: (message: string) => void, signal: AbortSignal,
+      pose?: { camera: THREE.PerspectiveCamera; width: number; height: number }) {
       if (exporting) throw new Error('Un rendering è già in corso.');
       exporting = true;
       const controller = new AbortController();
@@ -167,7 +181,8 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
       const exportSignal = controller.signal;
       if (lifetime.signal.aborted || signal.aborted) abort();
       const key = keyFor(activeProfile);
-      const exportCamera = camera.clone();
+      const exportCamera = pose?.camera ?? camera.clone();
+      const size = pose ? { width: pose.width, height: pose.height } : {};
       stopMotion();
       const exportScene = new THREE.Scene();
       exportScene.add(head.group.clone());
@@ -184,7 +199,7 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
             groom = fibreGroom(finalData.data, surface, head.fibreColor, detail, false);
             exportScene.add(groom.mesh);
           }
-          return await renderPortrait(renderer, exportScene, exportCamera, { ...detail, samples: sampleCount },
+          return await renderPortrait(renderer, exportScene, exportCamera, { ...detail, samples: sampleCount, ...size },
             exportSignal, fraction => progress(`Rendering ${Math.round(fraction * 100)}%`),
             (height, samples) => {
               groom?.prepare(renderer, height, samples);
@@ -225,7 +240,7 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
         const step = 1 - (1 - t) ** 3;
         const position = new THREE.Spherical(
           THREE.MathUtils.lerp(origin.radius, distance, step),
-          THREE.MathUtils.lerp(origin.phi, Math.PI / 2 - .034, step),
+          THREE.MathUtils.lerp(origin.phi, Math.PI / 2 - viewElevation, step),
           origin.theta + rotation * step,
         );
         camera.position.setFromSpherical(position).add(target);
@@ -254,6 +269,7 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
       tick(started);
     },
     dispose() {
+      if (benchHook && window.__partedBench === benchHook) delete window.__partedBench;
       lifetime.abort();
       update?.abort();
       stopMotion();
@@ -268,4 +284,52 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
       renderer.domElement.remove();
     },
   };
+
+  if (benchEnabled()) {
+    // Benchmark only: arbitrary-pose renders through the same pipeline as the HD export. The viewer camera is never touched.
+    const info = (): BenchInfo => ({
+      fovDeg: cameraFovDeg,
+      target: [...cameraTarget],
+      distance: minHomeDistance,
+      distanceRule: `max(${minHomeDistance}, ${widthFitFactor} * height / width)`,
+      up: 'y',
+      yawDeg: {
+        front: yawFromTheta(viewPositions.front), right: yawFromTheta(viewPositions.right),
+        left: yawFromTheta(viewPositions.left), back: Math.abs(yawFromTheta(viewPositions.back)),
+      },
+      standardViewPitchDeg: viewElevation * 180 / Math.PI,
+      yawConvention: '0 = frontal; positive = camera towards the subject right side (right +90, left -90, back 180)',
+      pitchConvention: 'positive = camera above the target, looking down',
+    });
+    benchHook = {
+      ready: () => !lifetime.signal.aborted && hair.children.length > 0 && (active === 'fibres' ? !!preview : !!legacy),
+      info,
+      async renderView(options: BenchRenderOptions) {
+        const { engine, yawDeg, pitchDeg, width, height } = options;
+        if (engine !== 'fibres' && engine !== 'legacy') throw new Error(`Motore sconosciuto: ${String(engine)}`);
+        if (![yawDeg, pitchDeg].every(Number.isFinite) || !(width >= 1) || !(height >= 1) || !Number.isInteger(width) || !Number.isInteger(height)) {
+          throw new Error('Parametri di rendering non validi.');
+        }
+        if (lifetime.signal.aborted) throw new Error('Contesto grafico perso.');
+        const aspect = width / height;
+        const poseCamera = new THREE.PerspectiveCamera(cameraFovDeg, aspect, camera.near, camera.far);
+        poseCamera.position.fromArray(benchCameraPosition(yawDeg, pitchDeg, homeDistanceFor(aspect)));
+        poseCamera.lookAt(...cameraTarget);
+        poseCamera.updateMatrixWorld();
+        const previous = { engine: active, profile: activeProfile };
+        try {
+          if (active !== engine) await viewer.setHair(activeProfile, engine);
+          const { blob } = await viewer.exportPortrait(() => {}, new AbortController().signal,
+            { camera: poseCamera, width, height });
+          return await blobToDataUrl(blob);
+        } finally {
+          if (active !== previous.engine && !lifetime.signal.aborted) {
+            await viewer.setHair(previous.profile, previous.engine).catch(() => undefined);
+          }
+        }
+      },
+    };
+    window.__partedBench = benchHook;
+  }
+  return viewer;
 }

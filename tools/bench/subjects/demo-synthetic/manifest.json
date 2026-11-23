@@ -1,0 +1,44 @@
+{
+  "schema": "parted-subject/1",
+  "subject_id": "demo-synthetic",
+  "synthetic": true,
+  "consent": {
+    "given": true,
+    "date": "2026-11-23",
+    "scope": [
+      "benchmark"
+    ],
+    "note": "Synthetic demo subject (not a real person): no personal data, consent recorded for completeness."
+  },
+  "capture": {
+    "device": "synthetic",
+    "notes": "Demo photos shipped with the web app (apps/web/public/parted). No validation views exist for the demo."
+  },
+  "scale_reference": "none",
+  "photos": [
+    {
+      "file": "../../../../apps/web/public/parted/demo-front.webp",
+      "role": "front",
+      "use": "construction",
+      "nominal_yaw_deg": 0,
+      "nominal_pitch_deg": 0,
+      "sha256": "da2d65ae2427689f8375c5292204b4dc7565f05be9b9e359598b20fbd71afdb0"
+    },
+    {
+      "file": "../../../../apps/web/public/parted/demo-right.webp",
+      "role": "right",
+      "use": "construction",
+      "nominal_yaw_deg": 90,
+      "nominal_pitch_deg": 0,
+      "sha256": "90c1ce529203d00502593d147f559a9c969bd3aa74990e5602520d2fd4be3678"
+    },
+    {
+      "file": "../../../../apps/web/public/parted/demo-left.webp",
+      "role": "left",
+      "use": "construction",
+      "nominal_yaw_deg": -90,
+      "nominal_pitch_deg": 0,
+      "sha256": "0673f9fc4f228aa11d9a6b483f63eeb1d708a2f7cd5dadcbd58fd824b4782178"
+    }
+  ]
+}

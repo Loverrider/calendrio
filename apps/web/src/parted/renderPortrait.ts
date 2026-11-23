@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-type PortraitDetail = { height: number; supersample: number; tile: number; samples: number };
+type PortraitDetail = { height: number; supersample: number; tile: number; samples: number; width?: number };
 const toSRGB = (linear: number) => {
   const x = Math.max(0, Math.min(linear, 1));
   return Math.round(255 * (x < .0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - .055));
@@ -38,7 +38,7 @@ export async function renderPortrait(renderer: THREE.WebGLRenderer, scene: THREE
   camera: THREE.PerspectiveCamera, detail: PortraitDetail, signal: AbortSignal,
   progress: (fraction: number) => void, prepare: (height: number, samples: number) => void) {
   const { height, supersample: scale } = detail;
-  const width = Math.round(height * .8);
+  const width = detail.width ?? Math.round(height * .8);
   const gl = renderer.getContext() as WebGL2RenderingContext;
   if (gl.isContextLost()) throw new Error('Contesto grafico perso.');
   const maxRenderbuffer = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number;

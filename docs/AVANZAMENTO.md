@@ -5,7 +5,7 @@ Piano: [PIANO-10-PROMPT.md](PIANO-10-PROMPT.md).
 | # | Prompt | Stato |
 | ---: | --- | --- |
 | 1 | Pulizia: solo Parted, baseline congelata | completato |
-| 2 | Definire e misurare l'accuratezza (protocollo, dati, benchmark) | da fare |
+| 2 | Definire e misurare l'accuratezza (protocollo, dati, benchmark) | in corso: strumenti pronti, mancano le foto reali |
 | 3 | Formato scena condiviso e motore di riferimento locale | da fare |
 | 4 | Camere e geometria della testa accurate | da fare |
 | 5 | Pelle, luce e colore fedeli | da fare |
@@ -22,3 +22,8 @@ Piano: [PIANO-10-PROMPT.md](PIANO-10-PROMPT.md).
 - Prompt 1 completato: 238 file del Facial Digital Twin rimossi; typecheck, 8/8 test unitari, build ed e2e
   Playwright verdi (RTX 3060). Baseline dei render in `docs/baseline/`. Il job CI con
   `PARTED_SOFTWARE=1` e Chromium non è ancora stato eseguito su GitHub.
+- Prompt 2 (parte strumenti): protocollo `docs/CAPTURE.md`, manifest `parted-subject/1`, hook `?bench=1` +
+  `tests/e2e/bench-render.js`, benchmark Python `tools/bench` (63 test, deterministico), baseline del demo
+  SINTETICO in `docs/validation/report.md` (solo viste di costruzione). Le metriche dei capelli sono
+  "non confrontabili" finché l'app mostra solo il taglio (fino al Prompt 7).
+  Prossimo passo: foto reali di almeno 1 soggetto secondo `docs/CAPTURE.md`, poi validazione e chiusura del Prompt 2.
