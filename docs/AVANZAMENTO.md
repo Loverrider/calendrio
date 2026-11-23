@@ -6,7 +6,7 @@ Piano: [PIANO-10-PROMPT.md](PIANO-10-PROMPT.md).
 | ---: | --- | --- |
 | 1 | Pulizia: solo Parted, baseline congelata | completato |
 | 2 | Definire e misurare l'accuratezza (protocollo, dati, benchmark) | in corso: strumenti pronti, mancano le foto reali |
-| 3 | Formato scena condiviso e motore di riferimento locale | in corso |
+| 3 | Formato scena condiviso e motore di riferimento locale | completato |
 | 4 | Camere e geometria della testa accurate | da fare |
 | 5 | Pelle, luce e colore fedeli | da fare |
 | 6 | Analisi dei capelli dalle foto | da fare |
@@ -34,3 +34,7 @@ Piano: [PIANO-10-PROMPT.md](PIANO-10-PROMPT.md).
   - in lavorazione: motore `engine/` (Blender Cycles via bpy), test camera/furnace, comando `parity`, ADR 0001-0002;
   - da sapere: le curve del groom sono punti di controllo Catmull-Rom (15 per fibra) da tessellare come la GPU;
     nella texture della testa restano 2 triangoli al polo con colori errati (zona coperta dai capelli).
+- Prompt 3 completato: motore `engine/` (bpy 5.3.0 / Blender Cycles, Python 3.13, OptiX su RTX 3060),
+  79 test (camera vs cerchio analitico IoU ≥ 0,998; furnace pelle 0,9996, capelli 1,0000; determinismo CPU),
+  ADR 0001-0002. Parità sagome web vs Cycles sulla demo: testa IoU 0,9997-0,9998 (gate 0,99), con capelli
+  0,990-0,995. Render 256 spp: 6-9 s per camera su GPU. Prossimo: Prompt 4 (camere e geometria).
