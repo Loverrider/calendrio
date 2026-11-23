@@ -1,6 +1,9 @@
 """NIfTI / NRRD / MetaImage via SimpleITK (canonical LPS)."""
 from __future__ import annotations
 
+import gzip
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -8,29 +11,36 @@ import SimpleITK as sitk
 
 from .context import LABEL_HINT, Ctx, Item
 from .sniff import sha256_file
+from .synthetic_detect import nifti_header_evidence, truthy
 
 # fdt_schema.SourceFormat has no GIPL member: GIPL files are labelled METAIMAGE (a generic ITK-readable single-file
 # volume) and keep ``native_format: "GIPL"`` in their metadata plus an INFO issue GIPL_FORMAT_LABEL.
 _FMT = {"nifti": "NIFTI", "nrrd": "NRRD", "mha": "METAIMAGE", "gipl": "METAIMAGE"}
 
 
-def read_sitk(path: Path, fmt_key: str | None = None) -> sitk.Image:
-    if fmt_key == "gipl" and not path.name.lower().endswith((".gipl", ".gipl.gz")):
-        # ITK picks the GIPL reader by file extension: expose the content under a proper name in a temp dir
-        import tempfile
+def _is_gzip(path: Path) -> bool:
+    with path.open("rb") as f:
+        return f.read(2) == b"\x1f\x8b"
 
-        with tempfile.TemporaryDirectory() as td:
-            link = Path(td) / ("input.gipl.gz" if path.read_bytes()[:2] == b"\x1f\x8b" else "input.gipl")
-            link.symlink_to(path.resolve())
-            return sitk.ReadImage(str(link))
-    return sitk.ReadImage(str(path))
+
+def read_sitk(path: Path, fmt_key: str | None = None, *, workdir: Path | None = None) -> sitk.Image:
+    if fmt_key != "gipl":
+        return sitk.ReadImage(str(path))
+    if not _is_gzip(path):
+        return sitk.ReadImage(str(path), imageIO="GiplImageIO")
+    if path.name.lower().endswith(".gipl.gz"):
+        return sitk.ReadImage(str(path))
+    # Give ITK a plain file. Its Windows gzip reader may keep the file open past ReadImage.
+    with tempfile.TemporaryDirectory(prefix="gipl-", dir=workdir) as td:
+        plain = Path(td) / "input.gipl"
+        with gzip.open(path, "rb") as source, plain.open("wb") as target:
+            shutil.copyfileobj(source, target, length=1 << 20)
+        return sitk.ReadImage(str(plain), imageIO="GiplImageIO")
 
 
 def _gipl_payload_bytes(path: Path) -> int:
     """Decompressed file size minus the 256-byte GIPL header (ITK does not detect a truncated payload)."""
-    import gzip
-
-    if path.read_bytes()[:2] == b"\x1f\x8b":
+    if _is_gzip(path):
         n = 0
         with gzip.open(path, "rb") as f:
             while chunk := f.read(1 << 24):
@@ -42,10 +52,9 @@ def _gipl_payload_bytes(path: Path) -> int:
 
 def _gipl_meta(path: Path) -> dict:
     """Header fields of a (gzipped) GIPL file: dims, voxel size (mm), ITK image type code."""
-    import gzip
     import struct
 
-    op = gzip.open if path.read_bytes()[:2] == b"\x1f\x8b" else open
+    op = gzip.open if _is_gzip(path) else open
     with op(path, "rb") as f:
         h = f.read(256)
     dims = struct.unpack(">4H", h[0:8])
@@ -74,6 +83,16 @@ def _nifti_meta(path: Path, ctx: Ctx, sid_holder: list) -> tuple[dict, list[str]
     if q == 0 and s == 0:
         warns.append("NIfTI qform_code and sform_code are both 0: spatial orientation is not defined by the file")
     return meta, warns
+
+
+def _nifti_synthetic_evidence(path: Path) -> list[str]:
+    """Synthetic/phantom marker in the NIfTI header text fields (descrip, intent_name)."""
+    import nibabel as nib
+
+    try:
+        return nifti_header_evidence(nib.load(str(path)).header)
+    except Exception:
+        return []
 
 
 def _mha_header(path: Path) -> dict:
@@ -112,13 +131,15 @@ def ingest_image_file(ctx: Ctx, item: Item, fmt_key: str) -> None:
     size = path.stat().st_size
     fmt = _FMT[fmt_key]
     try:
-        img = read_sitk(path, fmt_key)
+        img = read_sitk(path, fmt_key, workdir=ctx.workdir)
         warnings: list[str] = []
         meta: dict = {}
         members: list[str] = []
+        synth: list[str] = []
         if fmt_key == "nifti":
             meta, warns = _nifti_meta(path, ctx, [])
             warnings += warns
+            synth = _nifti_synthetic_evidence(path)
         elif fmt_key == "nrrd":
             meta = _nrrd_meta(path)
             if "space" not in meta and "space_directions" not in meta:
@@ -188,13 +209,15 @@ def ingest_image_file(ctx: Ctx, item: Item, fmt_key: str) -> None:
     if is_label:
         arr = arr.astype(np.uint8 if int(arr.max()) < 256 and int(arr.min()) >= 0 else np.int32, copy=False)
     modality = file_entry.get("modality") if isinstance(file_entry.get("modality"), str) else None
+    if truthy(file_entry.get("synthetic")):
+        synth.append(f"sidecar entry for {item.base} declares synthetic data")
     meta["dtype"] = str(arr.dtype)
     if n_unique is not None:
         meta["n_unique_values"] = n_unique
     sid = ctx.register_volume(filename=item.display, fmt=fmt, sha256=sha, size_bytes=size, array=arr,
                               spacing=spacing, origin=origin, direction=direction, is_label=is_label,
                               modality=modality, metadata=meta, label_names=label_names, label_info=label_info,
-                              member_files=members, warnings=warnings)
+                              member_files=members, warnings=warnings, synthetic_evidence=synth)
     for w in warnings:
         code = "QFORM_SFORM_MISSING" if "qform" in w else "SOURCE_WARNING"
         ctx.issue("WARNING", code, f"{item.base}: {w}", sid)
@@ -206,8 +229,8 @@ def ingest_image_file(ctx: Ctx, item: Item, fmt_key: str) -> None:
                   "declared in a sidecar", sid)
 
 
-def _parse_error(ctx: Ctx, item: Item, fmt: str, sha: str, size: int, e: Exception) -> None:
+def _parse_error(ctx: Ctx, item: Item, fmt: str, sha: str, size: int, e: Exception, synthetic_evidence=None) -> None:
     msg = f"{item.base}: could not be parsed as {fmt}: {type(e).__name__}: {e}"
     rec = ctx.add_source(filename=item.display, format=fmt, sha256=sha, size_bytes=size, kind="METADATA",
-                         warnings=[msg[:500]])
+                         warnings=[msg[:500]], synthetic_evidence=list(synthetic_evidence or []))
     ctx.issue("ERROR", "PARSE_ERROR", msg[:500], rec.id)

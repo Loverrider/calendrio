@@ -20,7 +20,6 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 
 import argparse
 import json
-import resource
 import subprocess
 import sys
 import time
@@ -29,7 +28,7 @@ import numpy as np
 
 from .materials import literature_bone, literature_soft_tissue
 from .mesh import build_tet_mesh_from_labels
-from .solver import SolverOptions, solve_static
+from .solver import SolverOptions, _peak_rss_mb, solve_static
 
 
 # --------------------------------------------------------------------------------------------------
@@ -88,7 +87,7 @@ def _case_solver(n: int, model: str, solver: str, formulation: str = "displaceme
         "krylov_per_solve": si.get("krylov_iterations"), "krylov_total": si.get("krylov_iterations_total"),
         "setup_s": si.get("setup_time_s"), "linear_solve_s": si.get("solve_time_s"),
         "assembly_s": si.get("assembly_time_s"), "residual_s": si.get("residual_time_s"),
-        "peak_rss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0,
+        "peak_rss_mb": _peak_rss_mb(),
         "max_disp": float(np.abs(r.displacement).max()),
     }
     if save:

@@ -1,3 +1,5 @@
+"""Surface registration and distance regressions."""
+
 import numpy as np
 import trimesh
 

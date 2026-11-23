@@ -12,6 +12,7 @@ from .dicom_image import classify, ingest_dicom_series_groups, read_header
 from .dicom_seg import ingest_dicom_seg
 from .meshes import ingest_mesh_file
 from .sniff import sha256_file, sniff
+from .synthetic_detect import truthy
 from .loaded import IngestionResult
 from .volumes import _parse_error, ingest_image_file
 
@@ -93,12 +94,16 @@ def _ingest_json(ctx: Ctx, item: Item, key: str) -> None:
         meta = {"fdt_sidecar": data.get("fdt_sidecar"), "files": sorted((data.get("files") or {}).keys()),
                 "labels": sorted((data.get("labels") or {}).keys()),
                 "landmarks": json_safe(data.get("landmarks")), "measurements": json_safe(data.get("measurements"))}
+        if truthy(data.get("synthetic")):  # finalize_synthetic() propagates it to every source of the batch
+            ctx.synthetic_sidecars.append(item.base)
         ctx.add_source(filename=item.display, format="JSON", sha256=sha, size_bytes=size, kind="METADATA",
                        metadata=meta)
     else:
         keys = sorted(data.keys()) if isinstance(data, dict) else f"<{type(data).__name__}>"
+        evidence = [f"JSON file {item.base} declares synthetic data"]             if isinstance(data, dict) and truthy(data.get("synthetic")) else []  # e.g. landmark files
         ctx.add_source(filename=item.display, format="JSON", sha256=sha, size_bytes=size, kind="METADATA",
-                       metadata={"opaque": True, "top_level_keys": keys if isinstance(keys, list) else [keys]})
+                       metadata={"opaque": True, "top_level_keys": keys if isinstance(keys, list) else [keys]},
+                       synthetic_evidence=evidence)
 
 
 def ingest_paths(paths: list[Path], workdir: Path) -> IngestionResult:
@@ -155,4 +160,5 @@ def ingest_paths(paths: list[Path], workdir: Path) -> IngestionResult:
         else:
             ctx.issue("ERROR", "PARSE_ERROR" if key in ("gzip-corrupt", "unreadable") else "UNSUPPORTED_FORMAT",
                       f"{item.base}: unsupported or unreadable file type ({key})")
+    ctx.finalize_synthetic()
     return ctx.result

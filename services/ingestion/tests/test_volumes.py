@@ -143,6 +143,7 @@ def test_dicom_metadata_and_phi(phantom, tmp_path):
     assert m["StudyYear"] == "2023" and m["Rows"] == 56 and m["Columns"] == 48 and m["n_slices"] == 48
     blob = src.model_dump_json() + "".join(i.model_dump_json() for i in r.issues)
     blob += "".join(s.model_dump_json() for s in r.sources)
+    blob = blob.replace("PHANTOM", "")  # the SYNTHETIC-flag evidence names the keyword; 'PHAN-TOM' is not the operator
     for key, val in FAKE_PHI.items():
         if key == "StudyDate":
             assert val not in blob  # full date must be reduced to the year

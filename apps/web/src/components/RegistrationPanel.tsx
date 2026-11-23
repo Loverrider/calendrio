@@ -77,16 +77,18 @@ export function RegistrationPanel({ manifest }: { manifest: StudyManifest }) {
     }
   }
 
-  return <section className="panel registration" data-testid="registration-panel">
+  return <section className="panel dossier-section registration" data-testid="registration-panel">
     <h2>Multimodal registration</h2>
     <p className="muted">Align a moving source to a fixed source in LPS millimetres. The result opens as a new study; the parent remains available.</p>
-    {latest && <div data-testid="registration-result">
+    {latest && <div className="registration-result" data-testid="registration-result">
       <p><strong>ESTIMATED alignment</strong> · {latest.method}</p>
       <p>Fitted landmark FRE: {rms(latest.metrics.fre)} · Validation landmark TRE: {rms(latest.metrics.validation_tre)}</p>
       <details><summary>Transform and quality report</summary>
-        <table className="table" aria-label="Moving to fixed LPS transform"><tbody>
-          {latest.matrix_moving_to_fixed_lps.map((row, i) => <tr key={i}>{row.map((v, j) => <td key={j}>{fmtNum(v, 5)}</td>)}</tr>)}
-        </tbody></table>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Registration transform">
+          <table className="table" aria-label="Moving to fixed LPS transform"><tbody>
+            {latest.matrix_moving_to_fixed_lps.map((row, i) => <tr key={i}>{row.map((v, j) => <td key={j}>{fmtNum(v, 5)}</td>)}</tr>)}
+          </tbody></table>
+        </div>
         <pre>{JSON.stringify(latest.metrics, null, 2)}</pre>
         <ul>{latest.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>
       </details>
@@ -128,13 +130,15 @@ export function RegistrationPanel({ manifest }: { manifest: StudyManifest }) {
           placeholder={'{"fixed":[[0,0,0],[10,0,0],[0,10,0]],"moving":[[2,0,0],[12,0,0],[2,10,0]]}'} />
       </details>
       <p className="small warn-text">An estimated alignment needs visual review. Low residuals do not establish anatomical or clinical accuracy.</p>
-      <button type="button" className="btn primary" data-testid="registration-run" onClick={() => void run()}
-        disabled={busy || fixed === moving || (method === 'mutual_information' && !intensity)}>
-        {busy ? 'Registering…' : 'Create registered study'}
-      </button>
-      {busy && job && <button type="button" className="btn ghost" disabled={cancelling} onClick={() => void cancel()}>
-        {cancelling ? 'Cancellation requested' : 'Cancel registration'}
-      </button>}
+      <div className="registration-actions">
+        <button type="button" className="btn primary" data-testid="registration-run" onClick={() => void run()}
+          disabled={busy || fixed === moving || (method === 'mutual_information' && !intensity)}>
+          {busy ? 'Registering…' : 'Create registered study'}
+        </button>
+        {busy && job && <button type="button" className="btn ghost" disabled={cancelling} onClick={() => void cancel()}>
+          {cancelling ? 'Cancellation requested' : 'Cancel registration'}
+        </button>}
+      </div>
       {busy && <p role="status">{job?.stage ?? 'Submitting registration…'}</p>}
     </>}
     {error && <div className="alert error" role="alert" data-testid="registration-error">{error}</div>}

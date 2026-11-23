@@ -9,12 +9,13 @@ import time
 
 import pytest
 
-from conftest import ingest, layer, make_client, run_sim, wait_job
+from conftest import assert_private_paths, ingest, layer, make_client, run_sim, wait_job
 from fdt_api.config import Settings
 from fdt_api.db import Database
-from fdt_api.jobs import JobQueue
+from fdt_api.jobs import JobQueue, windows_process_exited
 
 API = "/api/v1"
+HARD_KILL = getattr(signal, "SIGKILL", 9)  # Windows records the passed value as the process exit code.
 
 
 def uid_of(c, name="clin"):
@@ -39,15 +40,19 @@ def wait_for(pred, timeout=60.0, step=0.05):
 
 
 def alive(pid):
+    if os.name == "nt":
+        return not windows_process_exited(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
+    if sys.platform != "linux":
+        return True
     try:  # zombies count as gone
-        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
+        with open(f"/proc/{pid}/stat") as proc_stat:
+            return proc_stat.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
         return False
-    return True
 
 
 def running(c, jid):
@@ -146,8 +151,8 @@ def test_kill9_worker_process_mid_job_is_detected_and_reported(tmp_path):
     c = make_client(tmp_path, lease_s=2.0, heartbeat_s=0.3)
     jid = submit(c, "sleep", params={"seconds": 120})
     j = running(c, jid)
-    os.kill(j["worker_pid"], signal.SIGKILL)  # the supervising worker slot dies without any cleanup
-    wait_for(lambda: not alive(j["pid"]), 10)  # PDEATHSIG: the orphaned job process dies with it
+    os.kill(j["worker_pid"], HARD_KILL)  # the supervising worker slot dies without any cleanup
+    wait_for(lambda: not alive(j["pid"]), 10)
     done = wait_job(c, jid, timeout=30)
     assert done["status"] == "failed" and "worker lost" in done["error"]
     # the API supervisor restarted the slot: new work still runs
@@ -160,9 +165,10 @@ def test_kill9_job_process_is_detected_by_its_worker(tmp_path):
     c = make_client(tmp_path)
     jid = submit(c, "sleep", params={"seconds": 120})
     j = running(c, jid)
-    os.kill(j["pid"], signal.SIGKILL)
+    os.kill(j["pid"], HARD_KILL)
     done = wait_job(c, jid, timeout=30)
-    assert done["status"] == "failed" and "died unexpectedly" in done["error"] and "SIGKILL" in done["error"]
+    reason = "exit code 9" if os.name == "nt" else "SIGKILL"
+    assert done["status"] == "failed" and "died unexpectedly" in done["error"] and reason in done["error"]
 
 
 def test_idempotent_ingestion_is_requeued_after_a_crash(tmp_path):
@@ -178,12 +184,12 @@ def test_idempotent_ingestion_is_requeued_after_worker_loss_but_simulation_is_no
     c = make_client(tmp_path, lease_s=2.0, heartbeat_s=0.3, ingest_max_attempts=2)
     jid = submit(c, "sleep", kind="ingestion", params={"seconds": 6}, max_attempts=2)
     j = running(c, jid)
-    os.kill(j["worker_pid"], signal.SIGKILL)
+    os.kill(j["worker_pid"], HARD_KILL)
     done = wait_job(c, jid, timeout=60)
     assert done["status"] == "succeeded" and done["result"]["attempt"] == 2  # re-queued, second attempt ran on the new slot
     jid2 = submit(c, "sleep", kind="simulation", params={"seconds": 60})
     j2 = running(c, jid2)
-    os.kill(j2["worker_pid"], signal.SIGKILL)
+    os.kill(j2["worker_pid"], HARD_KILL)
     assert wait_job(c, jid2, timeout=60)["status"] == "failed"
 
 
@@ -218,9 +224,14 @@ def test_per_kind_timeout_kills_the_job(tmp_path):
 
 def test_blas_thread_cap_and_private_scratch(tmp_path):
     c = make_client(tmp_path, worker_threads=1)
-    jid = submit(c, "sleep", params={"seconds": 0.1})
+    jid = submit(c, "sleep", params={"seconds": 2})
+    running(c, jid)
+    scratch = tmp_path / "data" / "scratch" / f"job-{jid}"
+    assert_private_paths([scratch])
     j = wait_job(c, jid)
-    assert j["result"]["omp"] == "1" and j["result"]["scratch_mode"] == "0o700"
+    assert j["result"]["omp"] == "1"
+    if os.name != "nt":
+        assert j["result"]["scratch_mode"] == "0o700"
     assert not os.path.exists(j["result"]["scratch"])  # plaintext marker was removed with the job
     assert Settings(data_dir=tmp_path, workers=2, ingest_workers=2).blas_threads() >= 1
 
@@ -264,7 +275,7 @@ def test_ensemble_checkpoint_resume_after_kill9(tmp_path, phantom_files):
     wait_for(lambda: n_ckpt() >= 2, 180, 0.02)
     j = c.app.state.jobs.get(jid)
     assert j["status"] == "running"
-    os.kill(j["worker_pid"], signal.SIGKILL)  # crash mid-ensemble
+    os.kill(j["worker_pid"], HARD_KILL)  # crash mid-ensemble
     killed_at = n_ckpt()
     assert 2 <= killed_at < N
     done = wait_job(c, jid, timeout=60)

@@ -48,28 +48,29 @@ export function Toolbar() {
 
   return (
     <div className="toolbar" role="toolbar" aria-label="View controls">
-      <div className="toolbar-row">
-        <div className="modes" role="group" aria-label="View mode">
-          {VIEW_MODES.map((m) => {
-            const av = modeAvailability(m.id, ctx);
-            return (
-              <button
-                key={m.id}
-                type="button"
-                className={`mode${viewMode === m.id ? ' active' : ''}`}
-                aria-pressed={viewMode === m.id}
-                disabled={!av.enabled}
-                title={av.enabled ? m.hint : (av.reason ?? m.hint)}
-                data-testid={`view-mode-${m.id}`}
-                onClick={() => setViewMode(m.id)}
-              >
-                {m.label}
-              </button>
-            );
-          })}
+      <div className="toolbar-row toolbar-main">
+        <div className="modes-scroll">
+          <div className="modes" role="group" aria-label="View mode">
+            {VIEW_MODES.map((m) => {
+              const av = modeAvailability(m.id, ctx);
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`mode${viewMode === m.id ? ' active' : ''}`}
+                  aria-pressed={viewMode === m.id}
+                  disabled={!av.enabled}
+                  title={av.enabled ? m.hint : (av.reason ?? m.hint)}
+                  data-testid={`view-mode-${m.id}`}
+                  onClick={() => setViewMode(m.id)}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <span className="spacer" />
-        <div className="tools">
+        <div className="tools" role="group" aria-label="View tools">
           <button type="button" className="btn small" onClick={requestFit} data-testid="fit-view" title="Fit camera to visible layers">
             Fit
           </button>
@@ -121,7 +122,7 @@ export function Toolbar() {
               ))}
             </select>
           </label>
-          <label className="inline grow">
+          <label className="inline grow clip-position-control">
             <span>Position</span>
             <input
               type="range"

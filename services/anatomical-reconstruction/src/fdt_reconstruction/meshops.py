@@ -42,10 +42,18 @@ def clean_mesh(v, f, min_area: float = 1e-10):
                                                          "duplicate_faces_removed": int(n_dup)}
 
 
+def _edge_keys(f, n_vertices):
+    """Undirected edge key (min * n + max) of the 3 edges of every face, shape (3M,) (faces are interleaved by edge
+    slot: [edges of the 0-1 slot for all faces, 1-2 slot, 2-0 slot])."""
+    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)  # sort WITHIN each edge
+    return e[:, 0].astype(np.int64) * np.int64(n_vertices) + e[:, 1]
+
+
 def edge_manifold_stats(f):
     """(closed, manifold): closed = every undirected edge has exactly two faces; manifold = no edge has more."""
-    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=0)
-    _u, cnt = np.unique(e, axis=0, return_counts=True)
+    f = np.asarray(f, dtype=np.int64)
+    key = _edge_keys(f, int(f.max()) + 1 if len(f) else 1)
+    _u, cnt = np.unique(key, return_counts=True)
     return bool((cnt == 2).all()), bool((cnt <= 2).all())
 
 
@@ -57,25 +65,96 @@ def face_components(f, n_vertices):
     return lab[f[:, 0]]
 
 
-def orient_outward(v, f):
-    """Flip every closed component whose signed volume is negative. Returns (faces, n_components_flipped)."""
+def winding_number(points, v, f, chunk: int = 200000):
+    """Generalised winding number of closed triangle surface (v, f) at each point (Van Oosterom-Strackee solid angle
+    of every triangle, summed, / 4 pi): +-1 inside (sign = orientation), 0 outside. Returns (len(points),)."""
+    pts = np.atleast_2d(np.asarray(points, float))
+    w = np.zeros(len(pts))
+    for s in range(0, len(f), chunk):
+        t = f[s:s + chunk]
+        a = v[t[:, 0]][None, :, :] - pts[:, None, :]
+        b = v[t[:, 1]][None, :, :] - pts[:, None, :]
+        c = v[t[:, 2]][None, :, :] - pts[:, None, :]
+        la, lb, lc = (np.linalg.norm(x, axis=2) for x in (a, b, c))
+        num = np.einsum("pnk,pnk->pn", a, np.cross(b, c))
+        den = (la * lb * lc + np.einsum("pnk,pnk->pn", a, b) * lc + np.einsum("pnk,pnk->pn", b, c) * la
+               + np.einsum("pnk,pnk->pn", c, a) * lb)
+        w += 2.0 * np.arctan2(num, den).sum(axis=1)
+    return w / (4.0 * np.pi)
+
+
+def orient_nested(v, f):
+    """Nesting-aware orientation. A closed component (every edge shared by exactly two of its faces) must have a
+    POSITIVE signed volume when it is nested inside an even number of other closed components (an outer shell) and a
+    NEGATIVE one when the depth is odd (an enclosed cavity: marrow, sinus, mastoid cells, a label wrapped by another
+    label), so that the sum of the signed volumes of a mesh is the volume of the material it encloses. Containment of
+    a component's vertices in another closed component is decided with the generalised winding number
+    (|w| > 0.5, independent of orientation) after an axis-aligned bounding-box prefilter. Components that are not
+    closed are left untouched (orientation unknown) and counted.
+    Returns (faces, report) with report keys components_flipped_outward, n_cavity_shells, n_open_components."""
+    f = np.asarray(f, dtype=np.int64)
+    rep = {"components_flipped_outward": 0, "n_cavity_shells": 0, "n_open_components": 0}
+    if len(f) == 0:
+        return f, rep
     comp = face_components(f, len(v))
+    _ids, cid = np.unique(comp, return_inverse=True)
+    cid = cid.ravel()
+    nc = int(cid.max()) + 1
+    # closed components
+    key = _edge_keys(f, len(v))
+    fidx = np.tile(np.arange(len(f)), 3)
+    _u, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
+    bad_face = np.zeros(len(f), bool)
+    bad_face[fidx[cnt[inv.ravel()] != 2]] = True
+    is_open = np.bincount(cid[bad_face], minlength=nc) > 0
+    # signed volume per component
     a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
-    vol = np.einsum("ij,ij->i", a, np.cross(b, c)) / 6.0
-    ids, inv = np.unique(comp, return_inverse=True)
-    sv = np.bincount(inv, weights=vol)
-    flip = sv[inv] < 0
-    f = f.copy()
-    f[flip] = f[flip][:, ::-1]
-    return f, int((sv < 0).sum())
+    sv = np.bincount(cid, weights=np.einsum("ij,ij->i", a, np.cross(b, c)) / 6.0, minlength=nc)
+    closed = np.flatnonzero(~is_open)
+    order = np.argsort(cid, kind="stable")
+    bounds = np.searchsorted(cid[order], np.arange(nc + 1))
+    cfaces = {int(k): f[order[bounds[k]:bounds[k + 1]]] for k in closed}
+    cverts = {k: np.unique(fk) for k, fk in cfaces.items()}
+    lo = {k: v[vk].min(0) for k, vk in cverts.items()}
+    hi = {k: v[vk].max(0) for k, vk in cverts.items()}
+    depth = {k: 0 for k in cfaces}
+    for i, vi in cverts.items():
+        sel = vi[np.unique(np.linspace(0, len(vi) - 1, 3).astype(int))]  # up to 3 probe vertices
+        for j, fj in cfaces.items():
+            if j == i or np.any(lo[i] < lo[j]) or np.any(hi[i] > hi[j]):
+                continue  # a component can only be inside j if its bounding box is inside j's
+            w0 = abs(winding_number(v[sel[:1]], v, fj)[0])
+            if 0.25 < w0 < 0.75 and len(sel) > 1:  # probe on / very near the surface: majority vote of the probes
+                inside = int((np.abs(winding_number(v[sel], v, fj)) > 0.5).sum()) * 2 > len(sel)
+            else:
+                inside = w0 > 0.5
+            depth[i] += int(inside)
+    flip = np.zeros(nc, bool)
+    for k, d in depth.items():
+        want_negative = d % 2 == 1
+        rep["n_cavity_shells"] += int(want_negative)
+        flip[k] = (sv[k] < 0) != want_negative and sv[k] != 0
+    rep["n_open_components"] = int(is_open.sum())
+    rep["components_flipped_outward"] = int(flip.sum())
+    ff = f.copy()
+    fm = flip[cid]
+    ff[fm] = ff[fm][:, ::-1]
+    return ff, rep
+
+
+def orient_outward(v, f):
+    """Backward-compatible wrapper of :func:`orient_nested`. Returns (faces, n_components_flipped)."""
+    f2, rep = orient_nested(v, f)
+    return f2, rep["components_flipped_outward"]
 
 
 def hygiene(v, f):
-    """clean + orient. Returns (v, f, report dict)."""
+    """clean + nesting-aware orientation. Returns (v, f, report dict)."""
     v, f, st = clean_mesh(v, f)
     closed, manifold = edge_manifold_stats(f) if len(f) else (False, False)
-    f, nflip = orient_outward(v, f) if len(f) else (f, 0)
-    st.update({"edge_manifold": manifold, "closed": closed, "components_flipped_outward": nflip,
+    f, rep = orient_nested(v, f) if len(f) else (f, {"components_flipped_outward": 0, "n_cavity_shells": 0,
+                                                     "n_open_components": 0})
+    st.update({"edge_manifold": manifold, "closed": closed, **rep,
                "n_components": int(len(np.unique(face_components(f, len(v))))) if len(f) else 0})
     return v, f, st
 

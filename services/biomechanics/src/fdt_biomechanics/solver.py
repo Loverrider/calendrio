@@ -26,7 +26,10 @@ nu <= 0.45 (``SolverOptions.max_poisson``); capped materials and nu >= 0.4 produ
 """
 from __future__ import annotations
 
-import resource
+try:
+    import resource  # POSIX only
+except ImportError:  # Windows
+    resource = None
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -113,15 +116,24 @@ class SolveResult:
 
     @property
     def valid(self) -> bool:
-        return bool(self.converged and self.n_inverted_after == 0 and np.all(np.isfinite(self.displacement)))
+        return bool(
+            self.converged
+            and self.n_inverted_after == 0
+            and np.all(np.isfinite(self.displacement))
+            and (len(self.residual_history) == 0 or np.all(np.isfinite(np.asarray(self.residual_history, dtype=float))))
+        )
 
     def raise_if_invalid(self) -> None:
         """Raise RuntimeError if the solve did not converge or produced inverted elements."""
         if not self.converged:
+            reason = f"; reason(s): {' | '.join(str(w) for w in self.warnings)}" if self.warnings else ""
             raise RuntimeError(
                 f"static solve did not converge (final relative residual {self.final_residual:.3e}, "
                 f"load fraction reached {self.load_fraction_reached:.3f}, step halvings {self.n_step_halvings})"
+                + reason
             )
+        if len(self.residual_history) and not np.all(np.isfinite(np.asarray(self.residual_history, dtype=float))):
+            raise RuntimeError("non-finite residual history: the solve cannot be reported as converged")
         if self.n_inverted_after > 0:
             raise RuntimeError(f"{self.n_inverted_after} inverted element(s) in the deformed mesh")
         if not np.all(np.isfinite(self.displacement)):
@@ -260,7 +272,72 @@ def _norm_formulation(name: str) -> str:
 
 
 def _peak_rss_mb() -> float:
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    """Peak resident set size of this process in MiB (POSIX ``resource``; Windows PeakWorkingSetSize)."""
+    if resource is not None:
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PMC(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(_PMC)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PMC), wintypes.DWORD]
+        if psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
+            return pmc.PeakWorkingSetSize / (1024.0 * 1024.0)
+    except Exception:  # noqa: BLE001 - memory telemetry must never break a solve
+        pass
+    return 0.0  # unknown; 0.0 (not NaN) so JSON responses stay valid
+
+
+def _check_rigid_body_modes(nodes: np.ndarray, active_tets: np.ndarray, pmask_u: np.ndarray) -> None:
+    """Raise ValueError if any connected component of the active tets keeps a free rigid-body mode.
+
+    For each component (connectivity through shared nodes) the 6 infinitesimal rigid-body modes (3 translations,
+    3 rotations about the component centroid, coordinates scaled by the component size) are restricted to the
+    prescribed (Dirichlet) dofs of that component. If that (n_prescribed x 6) matrix has relative rank < 6
+    (s_min / s_max < 1e-8) the static problem is singular: the body can move freely.
+    """
+    import scipy.sparse.csgraph as csg
+
+    N = len(nodes)
+    t = np.asarray(active_tets)
+    if len(t) == 0:
+        return
+    rows = np.repeat(t[:, 0], 3)
+    cols = t[:, 1:].ravel()
+    graph = sp.coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(N, N))
+    _, comp = csg.connected_components(graph, directed=False)
+    tcomp = comp[t[:, 0]]
+    for k, c in enumerate(np.unique(tcomp)):
+        cn = np.unique(t[tcomp == c].ravel())
+        xc = nodes[cn]
+        ctr = xc.mean(axis=0)
+        L = float(np.linalg.norm(xc - ctr, axis=1).max())
+        y = (xc - ctr) / (L if L > 0 else 1.0)
+        R = np.zeros((len(cn), 3, 6))
+        R[:, 0, 0] = R[:, 1, 1] = R[:, 2, 2] = 1.0
+        # rotation about axis e_j: e_j x y
+        R[:, 1, 3], R[:, 2, 3] = -y[:, 2], y[:, 1]
+        R[:, 0, 4], R[:, 2, 4] = y[:, 2], -y[:, 0]
+        R[:, 0, 5], R[:, 1, 5] = -y[:, 1], y[:, 0]
+        RP = R[pmask_u[cn]]  # (n_prescribed_dofs, 6)
+        sv = np.linalg.svd(RP, compute_uv=False) if len(RP) else np.zeros(0)
+        n_ok = int(np.sum(sv > 1e-8 * sv[0])) if len(sv) and sv[0] > 0 else 0
+        if n_ok < 6:
+            raise ValueError(
+                f"under-constrained: component {k} has {6 - n_ok} free rigid-body mode(s); "
+                "prescribe more displacement components"
+            )
 
 
 def _growth_per_tet(mesh: TetMesh, growth) -> Optional[np.ndarray]:
@@ -375,6 +452,9 @@ def solve_static(
         warns.append("Poisson ratio >= 0.4 with P1 tetrahedra: volumetric locking can make the solution "
                      "stiffer than the continuum (displacement under-predicted); use formulation='mixed'")
 
+    if len(active) and free_u.any():
+        _check_rigid_body_modes(nodes, ref_active_tets, pmask_u)
+
     X = np.zeros(ndof)
     hist: list = []
     iters = 0
@@ -480,9 +560,13 @@ def solve_static(
             rel = float(wn(R) / ref)
             hist = [rel]
             iters = 1
-            converged = bool(rel <= max(opts.rtol, 1e-8)) or wn(R) < f_floor
-            if not converged:
-                warns.append(f"linear solve relative residual {rel:.2e} above tolerance")
+            if not (np.isfinite(rel) and np.all(np.isfinite(X)) and np.all(np.isfinite(fall))):
+                converged = False
+                warns.append("non-finite solution or residual in the linear solve")
+            else:
+                converged = bool(rel <= max(opts.rtol, 1e-8)) or wn(R) < f_floor
+                if not converged:
+                    warns.append(f"linear solve relative residual {rel:.2e} above tolerance")
             n_steps_used = 1
             reaction = fall
         else:
@@ -500,16 +584,20 @@ def solve_static(
                 flin = mdl.internal(inc, ref=True)
                 XX[free] += solver.solve(Kref, -flin[free] + (s - s_prev) * fx_free,
                                          rtol=opts.predictor_rtol if kind != "direct" else cg_tol(), is_ref=True)
+                if not np.all(np.isfinite(XX)):
+                    return False, X0, 0, [], "non-finite residual after predictor (non-finite predictor displacement)"
                 fall = resid(XX, s)
                 if fall is None:
                     return False, X0, 0, [], "predictor produced det(F) <= 0"
                 R = fall[free]
                 ref = max(wn(R), wn(fall), wn(s * fx_free), 1e-300)
                 rn = wn(R)
+                if not (np.all(np.isfinite(fall)) and np.isfinite(rn) and np.isfinite(ref)):
+                    return False, X0, 0, [], "non-finite residual after predictor"
                 h = [rn / ref]
                 it = 0
                 eta_prev, rn_prev = None, None
-                while h[-1] > opts.rtol and rn > f_floor:
+                while not (h[-1] <= opts.rtol or rn <= f_floor):
                     if it >= opts.max_iter:
                         return False, X0, it, h, "max iterations"
                     Kt = mdl.tangent(XX)
@@ -530,13 +618,15 @@ def solve_static(
                         du = solver.solve(Kt, -R, rtol=eta)
                     except RuntimeError:
                         return False, X0, it, h, "singular tangent"
+                    if not np.all(np.isfinite(du)):
+                        return False, X0, it, h, "non-finite Newton step"
                     eta_prev, rn_prev = eta, rn
                     alpha, ok = 1.0, False
                     for _ in range(opts.line_search_max + 1):
                         ut = XX.copy()
                         ut[free] += alpha * du
-                        ft = resid(ut, s)
-                        if ft is not None:
+                        ft = resid(ut, s) if np.all(np.isfinite(ut)) else None
+                        if ft is not None and np.all(np.isfinite(ft)):
                             rt = wn(ft[free])
                             if rt < (1 - 1e-4 * alpha) * rn or rt <= f_floor:
                                 ok = True
@@ -547,6 +637,8 @@ def solve_static(
                     XX, fall, R, rn = ut, ft, ft[free], rt
                     it += 1
                     h.append(rn / ref)
+                if not np.all(np.isfinite(XX)):
+                    return False, X0, it, h, "non-finite solution"
                 return True, XX, it, h, ""
 
             base_ds = 1.0 / max(1, opts.n_load_steps)
@@ -598,6 +690,9 @@ def solve_static(
 
     # ---- post-processing ---------------------------------------------------------------------
     disp = X.reshape(N, ndn)[:, :3].copy()
+    if converged and not (np.all(np.isfinite(X)) and np.all(np.isfinite(hist))):
+        converged = False
+        warns.append("non-finite solution or residual history: solve rejected")
     x_def = nodes + disp
     quality_active = check_mesh_quality(x_def, ref_active_tets) if len(active) else check_mesh_quality(x_def, tets[:0])
     inactive = np.flatnonzero(~tet_free)

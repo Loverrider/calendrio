@@ -31,6 +31,40 @@ from .config import Settings
 from .db import Database
 from .store import Store, new_id, now_iso
 
+
+def windows_process_exited(pid: int, timeout_ms: int = 0) -> bool:
+    """Wait on the process handle itself, which stays valid even if the PID is reused."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        error = ctypes.get_last_error()
+        if error == 87:  # ERROR_INVALID_PARAMETER, the PID is gone
+            return True
+        raise ctypes.WinError(error)
+    try:
+        result = kernel.WaitForSingleObject(handle, timeout_ms)
+        if result == 0:  # WAIT_OBJECT_0
+            return True
+        if result == 258:  # WAIT_TIMEOUT
+            return False
+        raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def supervisor_alive(pid: int) -> bool:
+    """On Windows the venv launcher can be the direct parent of the slot."""
+    return not windows_process_exited(pid) if os.name == "nt" else os.getppid() == pid
+
+
 log = logging.getLogger("fdt_api.jobs")
 TERMINAL = ("succeeded", "failed", "cancelled")
 IDEMPOTENT_KINDS = ("ingestion",)
@@ -320,7 +354,7 @@ class JobContext:
         self._logger.flush()
 
     def _parent_alive(self) -> None:
-        if os.getppid() != self._ppid:  # the worker process that supervises us is gone
+        if not supervisor_alive(self._ppid):  # the worker process that supervises us is gone
             os._exit(75)
 
     def check_cancel(self) -> None:
@@ -344,6 +378,7 @@ class WorkerSupervisor:
     def __init__(self, settings: Settings, store: Store, queue: JobQueue, spawn: bool = True):
         self.st, self.store, self.queue, self.spawn = settings, store, queue, spawn
         self.procs: dict[str, subprocess.Popen] = {}
+        self._stop_files: dict[str, Path] = {}
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -356,9 +391,13 @@ class WorkerSupervisor:
 
     def _launch(self, slot: str, kind: str) -> None:
         env = {**os.environ, **self.st.to_env()}
-        self.procs[slot] = subprocess.Popen(
-            [sys.executable, "-m", "fdt_api.worker", "--kinds", kind, "--slot", slot, "--parent-pid", str(os.getpid())],
-            env=env, stdin=subprocess.DEVNULL, close_fds=True)
+        argv = [sys.executable, "-m", "fdt_api.worker", "--kinds", kind, "--slot", slot, "--parent-pid", str(os.getpid())]
+        if os.name == "nt":
+            # Multiprocessing's Windows spawn must inherit a non-blocking stdin.
+            stop_file = self.store.scratch_root.resolve() / f"stop-{new_id()}"
+            self._stop_files[slot] = stop_file
+            argv.extend(("--stop-file", str(stop_file)))
+        self.procs[slot] = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, close_fds=True)
 
     def ensure_started(self) -> None:
         with self._lock:
@@ -380,7 +419,8 @@ class WorkerSupervisor:
                             if p is not None:
                                 log.error("worker slot %s exited with code %s; restarting", slot, p.returncode)
                                 time.sleep(0.5)
-                            self._launch(slot, kind)
+                            if not self._stop.is_set():
+                                self._launch(slot, kind)
                 if self.queue.reap_expired():
                     self.store.sweep_scratch()  # plaintext scratch of a killed worker's job goes away right after the reap
                     self.store.sweep_unpublished()
@@ -401,12 +441,18 @@ class WorkerSupervisor:
 
     def stop(self, timeout: float = 15.0) -> None:
         self._stop.set()
-        for p in self.procs.values():
-            if p.poll() is None:
-                try:
+        if self._thread is not None:
+            self._thread.join(2)
+        for slot, p in self.procs.items():
+            if p.poll() is not None:
+                continue
+            try:
+                if slot in self._stop_files:
+                    self._stop_files[slot].touch()
+                else:
                     p.send_signal(signal.SIGTERM)
-                except OSError:
-                    pass
+            except OSError:
+                pass
         t0 = time.time()
         for p in self.procs.values():
             try:
@@ -415,5 +461,6 @@ class WorkerSupervisor:
                 p.kill()
                 p.wait()
         self.procs.clear()
-        if self._thread is not None:
-            self._thread.join(2)
+        for stop_file in self._stop_files.values():
+            stop_file.unlink(missing_ok=True)
+        self._stop_files.clear()

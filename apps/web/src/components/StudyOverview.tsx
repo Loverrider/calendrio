@@ -15,7 +15,7 @@ export function groupLayersByClass(layers: readonly Layer[]): Array<[string, Lay
 export function StudyOverview() {
   const m = useStudyStore((s) => s.manifest);
   const setScreen = useStudyStore((s) => s.setScreen);
-  if (!m) return <div className="page"><p className="empty">No study loaded.</p></div>;
+  if (!m) return <main id="main" tabIndex={-1} className="page"><p className="empty">No study loaded.</p></main>;
 
   const issues = m.qc.issues;
   const bySeverity = (sev: Severity): QCIssue[] => issues.filter((i) => i.severity === sev);
@@ -23,29 +23,33 @@ export function StudyOverview() {
   const layerName = (id: string | null) => m.layers.find((l) => l.id === id)?.name;
 
   return (
-    <div className="page overview" data-testid="study-overview">
-      <div className="row page-head">
-        <div>
+    <main id="main" tabIndex={-1} className="page overview" data-testid="study-overview">
+      <header className="overview-header page-head" data-enter>
+        <div className="overview-heading">
           <h1>Study overview</h1>
-          <div className="muted small">
-            <code>{m.study_id}</code> · created {fmtDate(m.created_at)} · schema {m.schema_version} · engine {m.engine_version}
+          <div className="overview-actions">
+            <button type="button" className="btn ghost" onClick={closeStudy}>
+              Close study
+            </button>
+            <button type="button" className="btn primary" data-testid="open-workspace" onClick={() => setScreen('workspace')}>
+              Open workspace <span aria-hidden="true">↗</span>
+            </button>
           </div>
         </div>
-        <span className="spacer" />
-        <button type="button" className="btn ghost" onClick={closeStudy}>
-          Close study
-        </button>
-        <button type="button" className="btn primary" data-testid="open-workspace" onClick={() => setScreen('workspace')}>
-          Open workspace
-        </button>
-      </div>
+        <dl className="study-metadata">
+          <div><dt>Study ID</dt><dd><code>{m.study_id}</code></dd></div>
+          <div><dt>Created</dt><dd><time dateTime={m.created_at}>{fmtDate(m.created_at)}</time></dd></div>
+          <div><dt>Schema</dt><dd>{m.schema_version}</dd></div>
+          <div><dt>Engine</dt><dd>{m.engine_version}</dd></div>
+        </dl>
+      </header>
 
-      <section className="panel">
-        <h2>Sources ({m.sources.length})</h2>
+      <section className="panel dossier-section">
+        <h2>Sources <span>({m.sources.length})</span></h2>
         {m.sources.length === 0 ? (
           <p className="empty">No sources recorded.</p>
         ) : (
-          <div className="table-wrap">
+          <div className="table-wrap" tabIndex={0} role="region" aria-label="Study sources">
             <table className="table" data-testid="source-table">
               <thead>
                 <tr>
@@ -93,13 +97,13 @@ export function StudyOverview() {
 
       <RegistrationPanel key={m.study_id} manifest={m} />
 
-      <section className="panel">
-        <h2>Layers ({m.layers.length})</h2>
+      <section className="panel dossier-section">
+        <h2>Layers <span>({m.layers.length})</span></h2>
         {m.layers.length === 0 && <p className="empty">No layers were reconstructed from the provided sources.</p>}
         {groupLayersByClass(m.layers).map(([cls, ls]) => (
           <div key={cls} className="layer-group">
             <h3>{CLASS_LABEL[cls as keyof typeof CLASS_LABEL]}</h3>
-            <div className="table-wrap">
+            <div className="table-wrap" tabIndex={0} role="region" aria-label={`${CLASS_LABEL[cls as keyof typeof CLASS_LABEL]} layer data`}>
               <table className="table">
                 <thead>
                   <tr>
@@ -133,8 +137,8 @@ export function StudyOverview() {
         ))}
       </section>
 
-      <section className="panel">
-        <h2>Quality control ({issues.length})</h2>
+      <section className="panel dossier-section">
+        <h2>Quality control <span>({issues.length})</span></h2>
         {issues.length === 0 && <p className="empty" data-testid="qc-empty">No QC issues reported.</p>}
         {SEVERITIES.map((sev) => {
           const list = bySeverity(sev);
@@ -162,6 +166,6 @@ export function StudyOverview() {
           );
         })}
       </section>
-    </div>
+    </main>
   );
 }

@@ -528,8 +528,21 @@ class Anatomy:
         D["skull_raw"] = skull_raw
 
         def skull(c: _Ctx):
-            # skull stays >= tmj_gap from the mandible (glenoid fossa shape): subtract the dilated mandible
-            return smax(c["skull_raw"], p.tmj_gap_mm - c["mand_raw"], 0.3)
+            cranial = c["skull_raw"]
+            jaw = c["mand_raw"]
+            # The scaled ramus and coronoid tubes overstate distance along their narrow axes.
+            # Convert the field to first-order world distance near the fossa before carving the gap.
+            near = (cranial < 0.3) & (jaw > 0.0) & (jaw < 3.5 * p.tmj_gap_mm + 0.3)
+            if near.any():
+                x, y, z = c.wx[near], c.wy[near], c.wz[near]
+                step = 0.125
+                dx = self.ctx(x + step, y, z)["mand_raw"] - self.ctx(x - step, y, z)["mand_raw"]
+                dy = self.ctx(x, y + step, z)["mand_raw"] - self.ctx(x, y - step, z)["mand_raw"]
+                dz = self.ctx(x, y, z + step)["mand_raw"] - self.ctx(x, y, z - step)["mand_raw"]
+                scale = np.sqrt(dx * dx + dy * dy + dz * dz) / (2.0 * step)
+                jaw = jaw.copy()
+                jaw[near] /= np.maximum(1.0, scale)
+            return smax(cranial, p.tmj_gap_mm - jaw, 0.3)
         D["skull"] = skull
         D["mandible"] = lambda c: c["mand_raw"]
 
@@ -910,24 +923,26 @@ class FacePhantom:
         F = self._fn(structure)
         p0 = np.asarray(points, float)
         d = -np.asarray(normals, float)
-        ts = np.arange(0.0, max_mm + step, step)
+        ts = np.arange(0.0, max_mm + step, step)[::2]
         out = np.full(len(p0), np.nan)
         for s in range(0, len(p0), 2000):
             P0, D = p0[s:s + 2000], d[s:s + 2000]
-            vals = np.stack([F(P0 + t * D) for t in ts[::2]], 1)  # coarse march (0.1 mm)
+            vals = np.stack([F(P0 + t * D) for t in ts], 1)  # coarse march
             neg = vals < 0
             has = neg.any(1)
             first = np.argmax(neg, 1)
-            for j in np.flatnonzero(has):
-                t1 = ts[::2][first[j]]
-                t0 = ts[::2][max(first[j] - 1, 0)]
-                for _ in range(40):
-                    tm = 0.5 * (t0 + t1)
-                    if F((P0[j] + tm * D[j])[None])[0] < 0:
-                        t1 = tm
-                    else:
-                        t0 = tm
-                out[s + j] = 0.5 * (t0 + t1)
+            hit = np.flatnonzero(has)
+            if not hit.size:
+                continue
+            start, direction = P0[hit], D[hit]
+            t1 = ts[first[hit]]
+            t0 = ts[np.maximum(first[hit] - 1, 0)]
+            for _ in range(40):
+                tm = 0.5 * (t0 + t1)
+                inside = F(start + tm[:, None] * direction) < 0
+                t1 = np.where(inside, tm, t1)
+                t0 = np.where(inside, t0, tm)
+            out[s + hit] = 0.5 * (t0 + t1)
         return out
 
     # ------------------------------------------------------------------ landmarks

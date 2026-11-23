@@ -157,7 +157,7 @@ class Settings:
             errs.append("FDT_RETENTION_DAYS must be >= 1 (unset = keep forever).")
         if for_server:
             try:
-                self.data_dir.mkdir(parents=True, exist_ok=True)
+                self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
                 probe = self.data_dir / f".w{os.getpid()}"
                 probe.write_text("x")
                 probe.unlink()

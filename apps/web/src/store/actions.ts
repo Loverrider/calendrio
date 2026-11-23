@@ -1,8 +1,14 @@
 import { api, ApiError, isAbortError } from '../api/client';
 import type { StudyManifest } from '../api/types';
 import { useStudyStore } from './studyStore';
-import { meshRegistry } from '../viewer/meshRegistry';
 import { cameraBus } from '../viewer/cameraBus';
+
+let disposeMeshes: (() => void) | null = null;
+
+/** Let the viewer attach cleanup after it loads while study actions stay available on intake. */
+export function registerMeshDisposer(dispose: () => void): void {
+  disposeMeshes = dispose;
+}
 
 /** Fetch the manifest and open the overview. Throws ApiError (404 = ingestion not finished). */
 export async function openStudy(studyId: string, signal?: AbortSignal): Promise<StudyManifest> {
@@ -15,7 +21,7 @@ export async function openStudy(studyId: string, signal?: AbortSignal): Promise<
 export function resetViewerState(): void {
   simulationAbort?.abort();
   simulationAbort = null;
-  meshRegistry.dispose();
+  disposeMeshes?.();
   cameraBus.reset();
 }
 

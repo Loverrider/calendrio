@@ -36,22 +36,24 @@ export function LayerPanel() {
                 data-status={l.data_status}
               >
                 <div className="layer-line">
-                  <input
-                    type="checkbox"
-                    data-testid={`layer-visible-${l.id}`}
-                    aria-label={`Show ${l.name}`}
-                    checked={ui.visible && !missing}
-                    disabled={missing}
-                    onChange={(e) => setVisible(l.id, e.target.checked)}
-                  />
+                  <label className="layer-visibility">
+                    <input
+                      type="checkbox"
+                      data-testid={`layer-visible-${l.id}`}
+                      aria-label={`Show ${l.name}`}
+                      checked={ui.visible && !missing}
+                      disabled={missing}
+                      onChange={(e) => setVisible(l.id, e.target.checked)}
+                    />
+                  </label>
                   <span
                     className="swatch"
                     style={{ background: missing ? 'transparent' : layerColor(l) }}
                     title={missing ? 'No geometry' : 'Display colour'}
                     aria-hidden="true"
                   />
-                  <button type="button" className="layer-name" data-testid={`layer-details-${l.id}`} onClick={() => openDrawer(l.id)} title="Open details">
-                    {l.name}
+                  <button type="button" className="layer-name" id={`layer-details-${l.id}`} data-testid={`layer-details-${l.id}`} onClick={() => openDrawer(l.id)} title="Open details">
+                    <span>{l.name}</span><span className="layer-details-arrow" aria-hidden="true">↗</span>
                   </button>
                   <StatusBadge status={l.data_status} />
                 </div>

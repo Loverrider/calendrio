@@ -1,7 +1,9 @@
 import { Matrix4 } from 'three';
+import { AXIS_LPS_INDEX, type AnatomicalAxis } from './anatomicalAxes';
+
+export { AXIS_LABEL, AXIS_LPS_INDEX, type AnatomicalAxis } from './anatomicalAxes';
 
 export type Vec3 = [number, number, number];
-export type AnatomicalAxis = 'sagittal' | 'coronal' | 'axial';
 
 /**
  * Contract (ARCHITECTURE.md section 2): canonical frame is LPS mm (+x Left, +y Posterior, +z Superior).
@@ -34,19 +36,6 @@ export function lpsToThree(p: readonly number[]): Vec3 {
 export function threeToLps(p: readonly number[]): Vec3 {
   return [p[0], -p[2], p[1]];
 }
-
-/** Index of the LPS coordinate that an anatomical plane is perpendicular to. */
-export const AXIS_LPS_INDEX: Record<AnatomicalAxis, 0 | 1 | 2> = {
-  sagittal: 0, // x: Left(+)/Right(-)
-  coronal: 1, // y: Posterior(+)/Anterior(-)
-  axial: 2, // z: Superior(+)/Inferior(-)
-};
-
-export const AXIS_LABEL: Record<AnatomicalAxis, string> = {
-  sagittal: 'Sagittal (x, + = Left)',
-  coronal: 'Coronal (y, + = Posterior)',
-  axial: 'Axial (z, + = Superior)',
-};
 
 export interface PlaneThree {
   normal: Vec3;

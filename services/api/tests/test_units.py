@@ -4,6 +4,7 @@ import struct
 import numpy as np
 import pytest
 
+from conftest import make_client
 from fdt_api import glb
 from fdt_api.store import Store, sanitize_relpath
 
@@ -33,6 +34,19 @@ def test_study_dir_rejects_non_uuid(tmp_path):
     for bad in ["../x", "abc", "", "..", "00000000-0000-0000-0000-00000000000z"]:
         with pytest.raises(ValueError):
             s.study_dir(bad)
+
+
+def test_store_writes_and_reads_nested_paths_longer_than_max_path(tmp_path):
+    app = make_client(tmp_path, embed_workers=False).app
+    store = app.state.store
+    study = store.create_study(app.state.auth.user_by_name("clin")["id"])
+    name = "simulations/" + "s" * 90 + "/layers/" + "l" * 160 + ".glb"
+    assert len(str(store.phys(study, name))) > 260
+
+    store.put_bytes(study, name, b"nested layer")
+
+    assert store.read_bytes(study, name) == b"nested layer"
+    assert store.list_files(study, "simulations") == [name]
 
 
 def test_glb_roundtrip_with_custom_attributes(tmp_path):

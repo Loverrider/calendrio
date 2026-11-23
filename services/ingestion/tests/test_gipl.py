@@ -1,5 +1,6 @@
 """GIPL (.gipl / .gipl.gz) ingestion using a tiny SimpleITK-written file."""
 import numpy as np
+import pytest
 import SimpleITK as sitk
 
 from fdt_ingestion import ingest_paths
@@ -36,9 +37,11 @@ def test_ingest_gipl_gz_geometry_and_values(tmp_path):
     assert "GIPL_ORIENTATION_ASSUMED" in codes and "PARSE_ERROR" not in codes
 
 
-def test_ingest_gipl_with_wrong_extension(tmp_path):
-    arr = _write(tmp_path / "scan.gipl")
-    (tmp_path / "renamed.bin").write_bytes((tmp_path / "scan.gipl").read_bytes())
+@pytest.mark.parametrize("suffix", (".gipl", ".gipl.gz"))
+def test_ingest_gipl_with_wrong_extension(tmp_path, suffix):
+    original = tmp_path / ("scan" + suffix)
+    arr = _write(original)
+    (tmp_path / "renamed.bin").write_bytes(original.read_bytes())
     res = ingest_paths([tmp_path / "renamed.bin"], tmp_path / "work")
     assert len(res.volumes) == 1, [i.message for i in res.issues]
     np.testing.assert_array_equal(next(iter(res.volumes.values())).array, arr)

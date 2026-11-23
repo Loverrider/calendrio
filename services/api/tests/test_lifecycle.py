@@ -198,13 +198,13 @@ def test_export_contains_only_derived_phi_free_data(tmp_path, phantom_files):
     assert all(s["filename"].startswith("source-") for s in man["sources"])
     for n in names:
         if n.endswith((".json", ".md")):
-            assert "phantom" not in z.read(n).decode().lower()
+            assert "phantom_ct" not in z.read(n).decode().lower()  # file names are scrubbed (the word "phantom" is legitimate in the SYNTHETIC flag)
     sums = json.loads(z.read("SHA256SUMS.json"))
     import hashlib
     assert all(hashlib.sha256(z.read(n)).hexdigest() == h for n, h in sums.items())
-    md = z.read("DEIDENTIFICATION.md").decode()
-    assert "facial surface is identifying" in md.lower()
-    assert "biometric" in md and "CANNOT be de-identified" in md and "NOT a certified" in md
+    md = z.read("DEIDENTIFICATION.md").decode().lower()
+    assert "facial surface is identifying" in md
+    assert "biometric" in md and "cannot be de-identified" in md and "not a certified" in md
     # access control + audit
     assert as_user(c, "viewer1", "viewer").get(f"{API}/studies/{sid}/export").status_code == 404  # not shared
     other = as_user(c, "other2")

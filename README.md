@@ -1,4 +1,23 @@
-# Facial digital twin (research prototype)
+# Parted
+
+Parted ricostruisce una testa 3D da una foto frontale e due profili per provare il Middle Part con taper.
+Il browser elabora le immagini sul dispositivo e mostra un modello ruotabile a 360° con zoom animato.
+La sezione **Analisi capelli** suggerisce un tipo da 1A a 4C a partire da una foto di una ciocca isolata.
+Tipo e spessore del fusto modificano la geometria del taglio.
+
+```powershell
+cd apps/web
+npm ci
+npm run build
+npm run preview -- --host 127.0.0.1 --port 4173 --strictPort
+```
+
+Apri [Parted in locale](http://127.0.0.1:4173) e scegli **Usa foto demo** oppure carica i tre scatti.
+Servono Node.js compatibile con Vite e un browser con WebGL 2. La demo include tre immagini sintetiche
+della stessa persona. La forma del cranio e le aree occluse vengono stimate. La fedeltà geometrica
+e la classificazione automatica restano da validare su persone e campioni reali.
+
+## Facial digital twin (moduli di ricerca preesistenti)
 
 **Not a medical device. Not for clinical use. No clinical validation: everything here was exercised only on an analytic
 SYNTHETIC head phantom.** See [docs/STATUS.md](docs/STATUS.md) for exactly what exists and what does not.

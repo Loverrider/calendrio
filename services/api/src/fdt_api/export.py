@@ -45,6 +45,7 @@ def sanitize_manifest(manifest: dict) -> dict:
 
     for s in m.get("sources", []):
         s["warnings"] = scrub_any(s.get("warnings", []))
+        s["synthetic_evidence"] = scrub_any(s.get("synthetic_evidence", []))
     m["qc"] = scrub_any(m.get("qc", {}))
     for l in m.get("layers", []):
         l["provenance"] = scrub_any(l.get("provenance", []))
@@ -81,6 +82,10 @@ def build_export(store: Store, study_id: str, work: Path, include_originals: boo
     contents = ["`manifest.json`: PHI-free study manifest", "`layers/*.glb`: reconstructed layer surface meshes (LPS mm)",
                 "`labels/*.nii.gz`: label volumes (uint8) the layers were made from",
                 "`simulations/<id>/summary.json`: simulation summaries (ESTIMATED, not clinically validated)"]
+    if any(s.synthetic for s in manifest.sources) or any(l.synthetic for l in manifest.layers):
+        contents.append("**SYNTHETIC DATA**: this study contains synthetic/phantom data (`synthetic: true` on the sources "
+                        "and layers concerned, `synthetic_input` on simulations/registrations); it is NOT patient "
+                        "measurements")
     dicom_report: Optional[dict] = None
     dicom_dir: Optional[Path] = None
     if include_originals:  # refuse BEFORE writing anything if the originals cannot be de-identified safely

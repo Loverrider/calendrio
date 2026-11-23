@@ -22,8 +22,9 @@ from fdt_planning import (
     prepare_genioplasty, run_material_ensemble, solve_prepared,
 )
 from fdt_schema import (
-    AnatomicalClass, DataStatus, DisplacementStats, EnsembleSummary, Layer, MaterialSummary, QCIssue,
+    SYNTHETIC_NOTE, AnatomicalClass, DataStatus, DisplacementStats, EnsembleSummary, Layer, MaterialSummary, QCIssue,
     QualitySummary, Representation, Severity, SimulationSummary, SolverSummary, StudyManifest, GenioplastyPlan,
+    is_synthetic_input,
 )
 
 from . import glb
@@ -208,9 +209,21 @@ def genioplasty_defaults(store: Store, manifest: StudyManifest) -> dict:
 
 
 # ====================================================================================== simulation
-def _fail_summary(sim_id: str, plan: GenioplastyPlan, model: str, message: str) -> SimulationSummary:
+def _fail_summary(sim_id: str, plan: GenioplastyPlan, model: str, message: str,
+                  synthetic_input: bool = False) -> SimulationSummary:
+    warnings = ["Not clinically validated", f"Simulation failed: {message}"]
     return SimulationSummary(simulation_id=sim_id, plan=plan, status="failed", material_model=model,
-                             warnings=["Not clinically validated", f"Simulation failed: {message}"])
+                             warnings=[SYNTHETIC_NOTE] + warnings if synthetic_input else warnings,
+                             synthetic_input=synthetic_input)
+
+
+def _study_has_synthetic(store: Store, study_id: str) -> bool:
+    """Conservative flag for a failed simulation whose inputs were not resolved: any synthetic source in the study."""
+    try:
+        m = store.read_manifest(study_id)
+        return m is not None and any(s.synthetic for s in m.sources)
+    except Exception:
+        return True  # cannot tell: a false "synthetic" is acceptable, a miss is not
 
 
 def _guard_dofs(limit: int, problem, model: str, edge: float) -> int:
@@ -244,7 +257,8 @@ def run_simulation(ctx: JobContext, store: Store, settings: Settings, study_id: 
             msg = str(e) if isinstance(e, JobError) else f"{type(e).__name__}: {e}"
             store.remove_tree(study_id, rel + ".partial")  # never leave a deformed mesh behind for a failed simulation
             store.remove_tree(study_id, rel)
-            store.put_json(study_id, f"{rel}/summary.json", _fail_summary(sim_id, plan_schema, model, msg).model_dump(mode="json"))
+            store.put_json(study_id, f"{rel}/summary.json", _fail_summary(
+                sim_id, plan_schema, model, msg, _study_has_synthetic(store, study_id)).model_dump(mode="json"))
         raise
     # publish: the directory becomes visible only once summary + deformed layers are complete
     store.remove_tree(study_id, rel)
@@ -395,6 +409,11 @@ def _simulate(ctx, store, study_id, sim_id, plan_schema, model, edge, n_ens, mar
     if ens is not None:
         warnings.append(ENSEMBLE_WARNING)
         warnings += [w for w in ens.warnings if w not in warnings and not w.startswith("Not clinically validated")]
+    layers_in = list(inp.soft_layers) + list(inp.bone_layers)
+    synthetic_input = any(l.synthetic for l in layers_in) or is_synthetic_input(
+        {inp.source_id}.union(*(l.source_ids for l in layers_in)), manifest.sources)
+    if synthetic_input:  # never present results computed on phantom data as patient-derived
+        warnings.insert(0, SYNTHETIC_NOTE)
     q = rdict["quality"]
     summary = SimulationSummary(
         simulation_id=sim_id, plan=plan_schema, status="succeeded", material_model=model,
@@ -403,6 +422,7 @@ def _simulate(ctx, store, study_id, sim_id, plan_schema, model, edge, n_ens, mar
         deformed_layer_ids=deformed_ids, displacement_stats_mm=stats,
         ensemble=EnsembleSummary(n_samples=n_ens, max_std_mm=(ens.max_std_mm if ens else None)) if n_ens > 0 else None,
         data_status=DataStatus.ESTIMATED, warnings=warnings, domain=rdict.get("domain"),
+        synthetic_input=synthetic_input,
     )
     store.put_json(study_id, f"{part}/summary.json", summary.model_dump(mode="json"))
     return summary

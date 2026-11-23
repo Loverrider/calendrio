@@ -330,6 +330,7 @@ def test_no_phi_in_any_source_json(phantom, tmp_path):
     write_dicom_series(vol, geom, tmp_path / "d")
     r = ingest_paths([tmp_path / "d"], tmp_path / "w")
     blob = json.dumps([json.loads(s.model_dump_json()) for s in r.sources])
+    blob = blob.replace("PHANTOM", "")  # the SYNTHETIC-flag evidence names the keyword; 'PHAN-TOM' is not the operator
     for k in ("PatientName", "PatientID", "PatientBirthDate", "InstitutionName", "ReferringPhysicianName",
               "PerformingPhysicianName", "OperatorsName"):
         for tok in FAKE_PHI[k].split("^"):

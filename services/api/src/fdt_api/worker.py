@@ -18,13 +18,14 @@ import shutil
 import signal
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
 
 from .cleanup import cleanup_job_outputs
 from .config import Settings
-from .jobs import JobCancelled, JobContext, JobError, JobQueue, dump_exception_site
+from .jobs import JobCancelled, JobContext, JobError, JobQueue, dump_exception_site, supervisor_alive, windows_process_exited
 from .store import Store
 
 log = logging.getLogger("fdt_api.worker")
@@ -54,11 +55,18 @@ def resolve_entry(job: dict, settings: Settings):
     return getattr(importlib.import_module(mod), fn)
 
 
+def _watch_windows_slot(slot_pid: int) -> None:
+    if windows_process_exited(slot_pid, 0xFFFFFFFF):  # INFINITE
+        os._exit(75)
+
+
 # ====================================================================================== job process
 def child_main(job_id: str, worker_id: str, scratch: str, slot_pid: int) -> None:
     _set_pdeathsig()
-    if os.getppid() != slot_pid:  # the slot died before PDEATHSIG was armed (race): do not run as an orphan
+    if not supervisor_alive(slot_pid):  # the slot died before PDEATHSIG was armed (race): do not run as an orphan
         os._exit(75)
+    if os.name == "nt":
+        threading.Thread(target=_watch_windows_slot, args=(slot_pid,), daemon=True, name="fdt-slot-watch").start()
     settings = Settings()
     store = Store(settings)
     queue = JobQueue(store.db, settings)
@@ -90,12 +98,14 @@ def child_main(job_id: str, worker_id: str, scratch: str, slot_pid: int) -> None
 
 # ====================================================================================== slot process
 class Slot:
-    def __init__(self, settings: Settings, kinds: tuple[str, ...], slot: str, parent_pid: Optional[int]):
+    def __init__(self, settings: Settings, kinds: tuple[str, ...], slot: str, parent_pid: Optional[int],
+                 stop_file: Optional[Path] = None):
         self.st, self.kinds, self.slot, self.parent_pid = settings, kinds, slot, parent_pid
         self.worker_id = f"{socket.gethostname()}:{os.getpid()}:{slot}"
         self.store = Store(settings)
         self.queue = JobQueue(self.store.db, settings)
         self.stopping = False
+        self.stop_file = stop_file
         _cap_blas_threads(settings.blas_threads())
         signal.signal(signal.SIGTERM, self._on_term)
         signal.signal(signal.SIGINT, self._on_term)
@@ -107,12 +117,15 @@ class Slot:
     def parent_alive(self) -> bool:
         if self.parent_pid is None:
             return True
-        return os.getppid() == self.parent_pid  # re-parented (to init/subreaper) once the API process is gone
+        return supervisor_alive(self.parent_pid)  # POSIX: re-parented (to init/subreaper) once the API process is gone
+
+    def should_stop(self) -> bool:
+        return self.stopping or (self.stop_file is not None and self.stop_file.exists()) or not self.parent_alive()
 
     def run(self) -> None:
         last_reap = 0.0
         log.info("worker %s up, kinds=%s", self.worker_id, ",".join(self.kinds))
-        while not self.stopping and self.parent_alive():
+        while not self.should_stop():
             if time.time() - last_reap > 1.0:
                 last_reap = time.time()
                 try:
@@ -160,12 +173,13 @@ class Slot:
                 self._kill(proc)
                 outcome = ("failed", f"timeout: the job exceeded its limit of {timeout:g} s and was terminated")
                 break
-            if self.stopping or not self.parent_alive():
+            if self.should_stop():
                 jl.write("worker shutting down: terminating the job process and re-queueing the job")
                 self._kill(proc)
                 outcome = ("released", "")
                 break
         proc.join(5)
+        shutil.rmtree(scratch, ignore_errors=True)
         try:
             if outcome is None:
                 row = self.queue.get(jid)
@@ -206,6 +220,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--kinds", default="simulation,ingestion")
     ap.add_argument("--slot", default="0")
     ap.add_argument("--parent-pid", type=int, default=None)
+    ap.add_argument("--stop-file", type=Path, default=None, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     settings = Settings()
     try:
@@ -213,7 +228,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     except Exception as e:
         print(e, file=sys.stderr)
         return 2
-    Slot(settings, tuple(a.kinds.split(",")), a.slot, a.parent_pid).run()
+    Slot(settings, tuple(a.kinds.split(",")), a.slot, a.parent_pid, a.stop_file).run()
     return 0
 
 

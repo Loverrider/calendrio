@@ -112,9 +112,14 @@ def to_sitk(array: np.ndarray, geometry: Geometry) -> sitk.Image:
     return img
 
 
+SYNTHETIC_NIFTI_DESCRIP = "FDT SYNTHETIC PHANTOM"  # NIfTI header ``descrip``: ingestion flags the file as synthetic
+
+
 def write_nifti(volume, geometry: Geometry, path) -> Path:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    sitk.WriteImage(to_sitk(volume, geometry), str(path))
+    img = to_sitk(volume, geometry)
+    img.SetMetaData("ITK_FileNotes", SYNTHETIC_NIFTI_DESCRIP)  # written to the NIfTI ``descrip`` field
+    sitk.WriteImage(img, str(path))
     return Path(path)
 
 

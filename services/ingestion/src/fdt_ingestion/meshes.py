@@ -9,6 +9,7 @@ import numpy as np
 from .context import Ctx, Item, json_safe
 from .sniff import sha256_file
 from .loaded import LoadedMesh
+from .synthetic_detect import truthy
 from .volumes import _parse_error
 
 _FMT = {"glb": "GLTF", "gltf": "GLTF", "obj": "OBJ", "ply": "PLY", "stl": "STL", "vtk": "VTK", "vtu": "VTK",
@@ -185,7 +186,9 @@ def _register_mesh(ctx, item, fmt, sha, size, name, multi, verts, faces, tets, p
     rec = ctx.add_source(filename=disp, format=fmt, sha256=sha, size_bytes=size,
                          kind=kind if fatal is None else "METADATA", metadata=json_safe(meta),
                          frame_declared=frame, unit_declared=unit,
-                         warnings=[m for s, _c, m in pending if s == "WARNING"] + ([fatal[1]] if fatal else []))
+                         warnings=[m for s, _c, m in pending if s == "WARNING"] + ([fatal[1]] if fatal else []),
+                         synthetic_evidence=[f"sidecar entry for {disp} declares synthetic data"]
+                         if truthy(entry.get("synthetic")) else [])
     if fatal:
         ctx.issue("ERROR", fatal[0], f"{disp}: {fatal[1]}", rec.id)
         return

@@ -11,7 +11,8 @@ import numpy as np
 from fdt_ingestion import IngestionResult
 from fdt_ingestion.loaded import LoadedMesh, LoadedVolume
 from fdt_schema import (ENGINE_VERSION, AcquisitionMethod, AnatomicalClass, DataStatus, Layer, ProvenanceStep,
-                        QCIssue, Representation, Severity, SourceRecord, Uncertainty, utcnow_iso)
+                        QCIssue, Representation, Severity, SourceRecord, Uncertainty, is_synthetic_input,
+                        utcnow_iso, with_synthetic_note)
 
 import time
 
@@ -77,7 +78,8 @@ class _Reconstructor:
             verts, faces, hrep = meshops.hygiene(verts, faces)
             hrep["faces_in"], hrep["faces_out"] = int(n_in), int(len(faces))
             provenance.append(_step("mesh_hygiene", dict(hrep, normals="area-weighted smooth vertex normals",
-                                                         orientation="closed components with negative signed volume flipped"),
+                                                         orientation="nesting-aware: closed components at even depth outward (positive signed volume), "
+                                                                 "enclosed cavity shells at odd depth inward (negative)"),
                                     sha))
             if not (hrep["closed"] and hrep["edge_manifold"]):
                 self.issue("WARNING", "SURFACE_NOT_WATERTIGHT_MANIFOLD",
@@ -129,10 +131,12 @@ class _Reconstructor:
                     "lods": lod_entries}, sha))
                 notes.append("levels of detail: " + ", ".join(f"{e['artifact']} ({e['n_faces']} faces, max deviation "
                                                               f"{e['deviation_to_lod0']['hausdorff_mm']:.3f} mm)" for e in lod_entries))
+        synthetic = is_synthetic_input(source_ids, self.result.sources)  # never present phantom data as measurements
         layer = Layer(id=lid, name=name, structure=structure, anatomical_class=cls, data_status=status,
                       representation=representation, acquisition_method=acq, source_ids=source_ids,
                       resolution_mm=resolution, transform=transform, provenance=provenance, uncertainty=uncertainty,
-                      geometry_stats=stats, artifact=f"layers/{lid}.glb", notes=notes)
+                      geometry_stats=stats, artifact=f"layers/{lid}.glb",
+                      notes=with_synthetic_note(notes) if synthetic else notes, synthetic=synthetic)
         self.layers.append(layer)
         return layer
 
@@ -431,8 +435,12 @@ class _Reconstructor:
             name = str(names.get(lid) or info.get("structure") or info.get("name") or f"Label {lid}")
             label_map[str(lid)] = name
         surfs = {}
+        thin_info: dict = {}
         if self.subv:
-            surfs = sub.label_surfaces(arr, ids, vol.spacing, vol.origin, vol.direction, self.cfg.label_smoothing_voxels)
+            surfs = sub.label_surfaces(arr, ids, vol.spacing, vol.origin, vol.direction, self.cfg.label_smoothing_voxels,
+                                       info_out=thin_info)
+        else:
+            thin_info = sub.thin_voxel_fractions(arr, ids)
         for lid in ids:
             info = vol.label_info.get(lid, {})
             name = label_map[str(lid)]
@@ -444,6 +452,10 @@ class _Reconstructor:
             params = {"method": "label_mask", "label_id": lid, "label_name": name, "label_volume": rel,
                       "label_volume_sha256": lsha, "label_map": label_map,
                       "class_basis": "sidecar" if cls_raw in _VALID_CLASS else "keyword table"}
+            thin = thin_info.get(lid)
+            thin_frac = float(thin["thin_voxel_fraction"]) if thin else 0.0
+            if thin:
+                params["thin_structure"] = dict(thin, protected_by_margin_floor=bool(self.subv))
             if not self.subv:
                 v, f = self._extract(mask, vol, notes, name, rec.id)
                 layer = self.add_mesh_layer(
@@ -480,6 +492,15 @@ class _Reconstructor:
                                       sha)])
             if layer:
                 made[lid] = layer
+                if thin_frac > 0.01:
+                    run = thin["thin_run_vox"]
+                    self.issue("WARNING", "THIN_STRUCTURE_PARTIAL_VOLUME",
+                               f"{name}: {100 * thin_frac:.1f}% of its voxels lie in runs of <= {run} voxels along a grid "
+                               "axis; thickness and volume of such parts are limited by the voxel size "
+                               + ("(sub-voxel margin floor keeps the binary thickness; a structure thinner than one voxel "
+                                  "cannot be resolved)" if self.subv else
+                                  "(smoothed-binary path: thin parts are shrunk by the smoothing)"),
+                               rec.id, layer.id)
         # adjacency between labels that touch in the grid
         if len(made) > 1:
             pairs = set()

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { fmtDate, fmtNum, fmtVec, shortSha } from '../core/format';
 import { useStudyStore } from '../store/studyStore';
 import { StatusBadge } from './StatusBadge';
@@ -9,16 +9,20 @@ export function LayerDrawer() {
   const close = useStudyStore((s) => s.openDrawer);
   const ref = useRef<HTMLElement>(null);
   const layer = manifest?.layers.find((l) => l.id === id);
+  const dismiss = useCallback(() => {
+    close(null);
+    document.getElementById(`layer-details-${id}`)?.focus();
+  }, [close, id]);
 
   useEffect(() => {
     if (!layer) return;
     ref.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close(null);
+      if (e.key === 'Escape') dismiss();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [layer, close]);
+  }, [layer, dismiss]);
 
   if (!layer || !manifest) return null;
   const g = layer.geometry_stats;
@@ -27,10 +31,10 @@ export function LayerDrawer() {
 
   return (
     <aside className="drawer" ref={ref} tabIndex={-1} role="dialog" aria-label={`Details of ${layer.name}`} data-testid="layer-drawer">
-      <div className="row">
+      <div className="row drawer-head">
         <h2>{layer.name}</h2>
         <span className="spacer" />
-        <button type="button" className="icon-btn" aria-label="Close details" onClick={() => close(null)}>
+        <button type="button" className="icon-btn" aria-label="Close details" onClick={dismiss}>
           ×
         </button>
       </div>

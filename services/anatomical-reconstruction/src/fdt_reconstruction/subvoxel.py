@@ -19,10 +19,13 @@ from . import segmentation as seg
 
 # ------------------------------------------------------------------------------------------------ helpers
 def to_world(verts_zyx, faces, spacing_unused, origin, direction):
-    """(z, y, x)-mm vertices (relative to voxel 0 centre) -> LPS world; winding fixed for the axis permutation and
-    left-handed directions. Orientation sign is finally decided by meshops.orient_outward."""
+    """(z, y, x)-mm vertices (relative to voxel 0 centre) -> LPS world, with OUTWARD-facing winding for a field that
+    is higher inside (positive signed volume for a solid region, negative for a cavity: skimage's marching cubes
+    emits inward-facing faces in its own (z, y, x) frame). The (z, y, x) -> (x, y, z) permutation is a reflection but
+    it also flips the sign of the signed volume, which exactly compensates the inward winding, so the faces are kept
+    as they are; only a left-handed direction matrix (det < 0, a second reflection) needs the winding reversed.
+    Verified for identity, rotated, det < 0 and axis-permuted directions (see tests/test_geometry_fixes.py)."""
     vx = verts_zyx[:, ::-1]
-    faces = faces[:, ::-1]
     D = np.asarray(direction, float).reshape(3, 3)
     world = np.asarray(origin, float) + vx @ D.T
     if np.linalg.det(D) < 0:
@@ -176,8 +179,95 @@ class _EmbeddedField:
 
 
 # ------------------------------------------------------------------------------------------------ labels
-def label_surfaces(labels, label_ids, spacing, origin, direction, sigma_vox: float = 0.8, delta: float = 1e-3):
-    """Smooth, shrinkage-free, terrace-free surfaces of the given labels with a coincident shared interface.
+def _shift_eq(L, ax, k):
+    """bool array: L[i] == L[i + k] along ``ax``; positions whose neighbour lies outside the array count as equal
+    (a run cut by the array border is treated as long, i.e. never as thin)."""
+    out = np.ones(L.shape, bool)
+    n = L.shape[ax]
+    if abs(k) >= n:
+        return out
+    a = [slice(None)] * 3
+    b = [slice(None)] * 3
+    if k > 0:
+        a[ax], b[ax] = slice(0, n - k), slice(k, n)
+    else:
+        a[ax], b[ax] = slice(-k, n), slice(0, n + k)
+    out[tuple(a)] = L[tuple(a)] == L[tuple(b)]
+    return out
+
+
+def _thin_run_mask(L, ax, max_run):
+    """True where the maximal run of equal labels along ``ax`` containing the voxel has length <= max_run."""
+    back = [np.ones(L.shape, bool)]
+    fwd = [np.ones(L.shape, bool)]
+    for j in range(1, max_run + 1):
+        back.append(back[-1] & _shift_eq(L, ax, -j))
+        fwd.append(fwd[-1] & _shift_eq(L, ax, j))
+    longer = np.zeros(L.shape, bool)  # run length >= max_run + 1: a voxel with a + b = max_run equal neighbours
+    for a in range(max_run + 1):
+        longer |= back[a] & fwd[max_run - a]
+    return ~longer
+
+
+def _thin_run_floor(Lp, own, others, thin_run_vox):
+    """Margin floor for thin runs. ``own``/``others`` are the pinned winner value and the best competitor at every
+    voxel centre (margin m = own - others). For every voxel p whose run of equal labels along an axis has at most
+    ``thin_run_vox`` voxels and every axis neighbour q with another label, own(p) is raised to
+    others(p) + m(q), with m(q) the margin BEFORE any modification (the maximum over the qualifying neighbours is
+    taken): the margins on the two sides of the interface p|q are then equal and opposite, so the zero crossing lies
+    exactly half-way between the voxel centres. Voxels outside thin runs are returned bit-for-bit unchanged. Returns (own_new, thin_any) with thin_any the bool mask of voxels in a thin run along
+    any axis."""
+    thin_any = np.zeros(Lp.shape, bool)
+    if thin_run_vox <= 0:
+        return own, thin_any
+    m = own - others
+    new_own = own.copy()
+    for ax in range(3):
+        thin = _thin_run_mask(Lp, ax, int(thin_run_vox))
+        thin_any |= thin
+        n = Lp.shape[ax]
+        for s in (1, -1):
+            a = [slice(None)] * 3
+            b = [slice(None)] * 3
+            if s > 0:
+                a[ax], b[ax] = slice(0, n - 1), slice(1, n)
+            else:
+                a[ax], b[ax] = slice(1, n), slice(0, n - 1)
+            a, b = tuple(a), tuple(b)
+            cond = thin[a] & (Lp[a] != Lp[b])
+            if not cond.any():
+                continue
+            cand = others[a] + m[b]
+            new_own[a] = np.where(cond, np.maximum(new_own[a], cand), new_own[a])
+    return new_own, thin_any
+
+
+def _thin_fractions(Lp, thin_any, label_ids, thin_run_vox):
+    out = {}
+    for l in label_ids:
+        l = int(l)
+        ml = Lp == l
+        n_l = int(ml.sum())
+        out[l] = {"thin_voxel_fraction": float((thin_any & ml).sum() / n_l) if n_l else 0.0,
+                  "thin_run_vox": int(thin_run_vox)}
+    return out
+
+
+def thin_voxel_fractions(labels, label_ids, thin_run_vox: int = 3):
+    """{label_id: {"thin_voxel_fraction", "thin_run_vox"}}: the fraction of each label's voxels that lie in a run of
+    at most ``thin_run_vox`` voxels (along some grid axis), i.e. structure dominated by partial volume. Detection only
+    (used to flag thin structures on surface-extraction paths that do not protect them)."""
+    Lp = np.pad(np.asarray(labels), 1, mode="constant")
+    thin_any = np.zeros(Lp.shape, bool)
+    for ax in range(3):
+        thin_any |= _thin_run_mask(Lp, ax, int(thin_run_vox))
+    return _thin_fractions(Lp, thin_any, label_ids, thin_run_vox)
+
+
+def label_surfaces(labels, label_ids, spacing, origin, direction, sigma_vox: float = 0.8, delta: float = 1e-3,
+                   thin_run_vox: int = 3, info_out: Optional[dict] = None):
+    """Smooth, terrace-free surfaces of the given labels with a coincident shared interface; thin structures keep
+    their binary thickness.
 
     Method (constrained smoothed-occupancy partition). O_k = Gaussian(1[L == k]) with sigma = sigma_vox x min spacing
     for every label k (background 0 included, volume zero-padded so surfaces close at the volume boundary). The
@@ -189,7 +279,26 @@ def label_surfaces(labels, label_ids, spacing, origin, direction, sigma_vox: flo
     the SAME points of every grid edge (coincident to floating-point precision, no gaps or overlaps). At triple
     junctions, where a third label is the competitor at one end of an edge, the two vertices can differ by less than
     one voxel. A Gaussian of an indicator moves a convex surface inward by ~sigma^2/(2R) (R = local radius): 0.006 mm
-    for sigma = 0.5 mm and R = 20 mm, i.e. practically no shrinkage; thin structures are protected by the pinning.
+    for sigma = 0.5 mm and R = 20 mm, i.e. practically no shrinkage.
+    Thin structures (margin floor). The pinning only guarantees the SIGN of g at voxel centres. A plate of one or two
+    voxels has a smoothed occupancy at its own centre that is barely above (or below) the background's, so its pinned
+    margin is ~delta while the outside neighbour has a margin of ~0.46: linear interpolation then puts both faces on
+    the voxel centre and the plate collapses. Hence, for every voxel p whose run of equal labels along an axis has at
+    most ``thin_run_vox`` voxels and every axis neighbour q with another label, the winner value is raised so that
+    the margin at p is at least m(q), the pinned margin of the neighbour BEFORE the modification (maximum over the
+    qualifying neighbours): the margins on both sides of the interface are then equal and opposite and the face sits
+    half-way between the voxel centres, exactly where the binary boundary is. (Capping the floor at the margin of a
+    straight thick boundary, erf(0.5 / (sigma sqrt 2)) = 0.468 for sigma = 0.8, leaves a 1-voxel plate 0.926 voxel
+    thick, so the cap is not used.) Because the winner value itself is modified, the fields of all labels change consistently and touching labels stay coincident; thin GAPS
+    (a background run between two labels) are handled by the same rule. Voxels outside thin runs are unchanged
+    (thick structures keep their smoothing); ``thin_run_vox=0`` disables the floor. The faces of a thin plate lie
+    half a voxel from the plate's centre line, i.e. the binary thickness is recovered.
+    Limitations: a structure thinner than one voxel cannot be resolved (its estimate is the binary thickness, which
+    over-estimates it by up to one voxel; the grey values, not the labels, hold that information), and a thin OBLIQUE
+    plate is terraced (the rule acts along the grid axes). Run lengths are measured along the three grid axes only.
+    ``info_out`` (optional dict) is filled with {label_id: {"thin_voxel_fraction", "thin_run_vox"}} for the requested
+    labels: the fraction of the label's voxels that lie in a run of at most ``thin_run_vox`` voxels along some axis
+    (partial-volume-dominated structure).
     Returns {label_id: (vertices, faces)}."""
     L = np.asarray(labels)
     sx, sy, sz = (float(s) for s in spacing)
@@ -222,6 +331,9 @@ def label_surfaces(labels, label_ids, spacing, origin, direction, sigma_vox: flo
         del mk
     others = np.where(arg1 == Lp, max2, max1)
     own = np.maximum(own, others + np.float32(delta))  # pinned winner value at every voxel centre
+    own, thin_any = _thin_run_floor(Lp, own, others, thin_run_vox)
+    if info_out is not None:
+        info_out.update(_thin_fractions(Lp, thin_any, label_ids, thin_run_vox))
     out = {}
     for l in label_ids:
         l = int(l)

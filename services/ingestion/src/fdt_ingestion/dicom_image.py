@@ -12,6 +12,7 @@ import SimpleITK as sitk
 
 from .context import Ctx, Item, hash8
 from .sniff import sha256_file
+from .synthetic_detect import dicom_evidence
 
 SEG_SOP = "1.2.840.10008.5.1.4.1.1.66.4"
 CBCT_MAKERS = ("planmeca", "carestream", "sirona", "dentsply", "morita", "vatech", "newtom", "kavo",
@@ -193,6 +194,7 @@ def _process_series(ctx: Ctx, uid: str, entries: list) -> None:
         else:
             arr = arr.astype(np.float32)
     modality, note = detect_modality(first_ds)
+    synth = dicom_evidence([t[3] for t in recs])  # BEFORE PHI filtering: only the evidence string is kept
     meta = phi_filtered_metadata(first_ds, nsl)
     meta["modality_note"] = note
     meta["slice_positions_range_mm"] = [float(pos[0]), float(pos[-1])]
@@ -203,7 +205,7 @@ def _process_series(ctx: Ctx, uid: str, entries: list) -> None:
         filename=f"dicom_series_{modality}_{tag}", fmt="DICOM", sha256=combined, size_bytes=size, array=arr,
         spacing=img.GetSpacing(), origin=img.GetOrigin(), direction=img.GetDirection(), is_label=False,
         modality=modality, metadata=meta, member_files=[t[2].display for t in recs],
-        warnings=[m for s, _c, m in issues_pending if s == "WARNING"])
+        warnings=[m for s, _c, m in issues_pending if s == "WARNING"], synthetic_evidence=synth)
     for sev, code, msg in issues_pending:
         ctx.issue(sev, code, f"DICOM series {tag}: {msg}", sid)
     if modality == "CT" and "no clear CBCT" in note:

@@ -1,0 +1,271 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { buildHead } from './head';
+import { middlePart } from './middlePart';
+import { fibreGroom, generateGroom, renderBudget } from './fibreGroom';
+import { groomSurface } from './groomSurface';
+import type { GroomData } from './groom';
+import { renderPortrait } from './renderPortrait';
+import { demoHair } from './hairProfile';
+import type { HairProfile } from './hairProfile';
+import { analyze } from './vision';
+import type { Photos } from './vision';
+
+export type ViewAngle = 'front' | 'right' | 'left' | 'back';
+export type HairEngine = 'fibres' | 'legacy';
+export type Head = Awaited<ReturnType<typeof createHead>>;
+
+export async function createHead(photos: Photos, progress: (message: string) => void) {
+  return buildHead(await analyze(photos, progress));
+}
+
+const viewPositions: Record<ViewAngle, number> = {
+  front: 0, right: -Math.PI / 2, left: Math.PI / 2, back: Math.PI,
+};
+
+function stageLights(scene: THREE.Scene) {
+  scene.add(new THREE.HemisphereLight('#fff5e8', '#b38a67', 2.3));
+  const key = new THREE.DirectionalLight('#fff0d5', 2.45);
+  key.position.set(-3, 4, 4);
+  scene.add(key);
+  const fill = new THREE.DirectionalLight('#eeeac6', 2.8);
+  fill.position.set(2, 2.1, -3);
+  scene.add(fill);
+}
+
+export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, onContextLost: () => void) {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(31, 1, .05, 30);
+  const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
+  const budget = renderBudget(renderer);
+  renderer.setPixelRatio(budget.pixelRatio);
+  renderer.setClearColor(0, 0);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.domElement.setAttribute('aria-label', 'Testa 3D con taglio Middle Part');
+  renderer.domElement.setAttribute('role', 'img');
+  host.appendChild(renderer.domElement);
+  scene.add(head.group);
+  stageLights(scene);
+  const hair = new THREE.Group();
+  scene.add(hair);
+  const gl = renderer.getContext();
+  const samples = gl.getParameter(gl.SAMPLES) as number;
+  const lifetime = new AbortController();
+  let update: AbortController | undefined;
+  let surface: ReturnType<typeof groomSurface> | undefined;
+  let preview: ReturnType<typeof fibreGroom> | undefined;
+  let legacy: ReturnType<typeof middlePart> | undefined;
+  let previewKey = '';
+  let legacyKey = '';
+  let active: HairEngine = 'fibres';
+  let activeProfile = demoHair;
+  // Only the current profile is retained. Orbit and camera exports reuse the same groom.
+  let finalData: { key: string; data: GroomData } | undefined;
+  let exporting = false;
+  const drawingSize = new THREE.Vector2();
+  const keyFor = (profile: HairProfile) => `${profile.type}/${profile.fibre}`;
+  const contextLost = () => {
+    lifetime.abort(new Error('Contesto grafico perso.'));
+    update?.abort();
+    onContextLost();
+  };
+  renderer.domElement.addEventListener('webglcontextlost', contextLost);
+  renderer.debug.onShaderError = (context, _program, vertex, fragment) => {
+    console.error('Parted shader', context.getShaderInfoLog(vertex), context.getShaderInfoLog(fragment));
+    throw new Error('Impossibile inizializzare il materiale dei capelli su questa GPU.');
+  };
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.set(0, .603, -.10);
+  controls.enablePan = false;
+  controls.enableDamping = false;
+  controls.minPolarAngle = .36;
+  controls.maxPolarAngle = 2.27;
+  controls.minDistance = 2.35;
+  controls.maxDistance = 6.1;
+  controls.rotateSpeed = .77;
+  const render = () => {
+    if (lifetime.signal.aborted) return;
+    if (active === 'fibres') preview?.prepare(renderer, renderer.getDrawingBufferSize(drawingSize).y, samples);
+    head.setScalpShadow(active === 'fibres' ? preview?.scalpShadow() : undefined);
+    renderer.render(scene, camera);
+  };
+  let transition = 0;
+  let zoomTarget: number | undefined;
+  const stopMotion = () => {
+    cancelAnimationFrame(transition);
+    zoomTarget = undefined;
+  };
+  const startOrbit = () => {
+    stopMotion();
+    onOrbit();
+  };
+  const homeDistance = () => Math.max(3.72, 2.55 * host.clientHeight / Math.max(1, host.clientWidth));
+  camera.position.set(-1.30, .73, homeDistance());
+  controls.update();
+  controls.addEventListener('change', render);
+  controls.addEventListener('start', startOrbit);
+  const resize = () => {
+    if (!host.clientWidth || !host.clientHeight) return;
+    renderer.setSize(host.clientWidth, host.clientHeight, false);
+    camera.aspect = host.clientWidth / host.clientHeight;
+    camera.updateProjectionMatrix();
+    render();
+  };
+  const observer = new ResizeObserver(resize);
+  observer.observe(host);
+  resize();
+
+  return {
+    async setHair(profile: HairProfile, engine: HairEngine) {
+      lifetime.signal.throwIfAborted();
+      update?.abort();
+      const current = new AbortController();
+      update = current;
+      const key = keyFor(profile);
+      if (engine === 'legacy') {
+        if (!legacy || legacyKey !== key) {
+          const next = middlePart(head.scalp, head.hairColor, head.skinColor, profile);
+          legacy?.dispose();
+          legacy = next;
+          legacyKey = key;
+        }
+        hair.clear().add(legacy.group);
+      } else {
+        if (!preview || previewKey !== key) {
+          surface ??= groomSurface(head);
+          const detail = budget.preview;
+          const data = await generateGroom(surface, profile, detail.count, current.signal);
+          current.signal.throwIfAborted();
+          let next = fibreGroom(data, surface, head.fibreColor, detail, true);
+          try {
+            next.prepare(renderer, renderer.getDrawingBufferSize(drawingSize).y, samples);
+          } catch {
+            next.dispose();
+            lifetime.signal.throwIfAborted();
+            next = fibreGroom(data, surface, head.fibreColor, { count: Math.min(7500, detail.count), segments: 12, shadow: 0 }, true);
+          }
+          preview?.dispose();
+          preview = next;
+          previewKey = key;
+        }
+        hair.clear().add(preview.mesh);
+      }
+      active = engine;
+      activeProfile = profile;
+      if (key !== finalData?.key) finalData = undefined;
+      head.setLegacyTaper(engine === 'legacy');
+      render();
+    },
+    async exportPortrait(progress: (message: string) => void, signal: AbortSignal) {
+      if (exporting) throw new Error('Un rendering è già in corso.');
+      exporting = true;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      lifetime.signal.addEventListener('abort', abort, { once: true });
+      signal.addEventListener('abort', abort, { once: true });
+      const exportSignal = controller.signal;
+      if (lifetime.signal.aborted || signal.aborted) abort();
+      const key = keyFor(activeProfile);
+      const exportCamera = camera.clone();
+      stopMotion();
+      const exportScene = new THREE.Scene();
+      exportScene.add(head.group.clone());
+      stageLights(exportScene);
+      if (active === 'legacy' && legacy) exportScene.add(legacy.group.clone());
+      const run = async (detail: typeof budget.final, sampleCount: number) => {
+        let groom: ReturnType<typeof fibreGroom> | undefined;
+        try {
+          if (active === 'fibres' && surface) {
+            if (finalData?.key !== key || finalData.data.count !== detail.count) {
+              progress('Preparazione delle fibre');
+              finalData = { key, data: await generateGroom(surface, activeProfile, detail.count, exportSignal) };
+            }
+            groom = fibreGroom(finalData.data, surface, head.fibreColor, detail, false);
+            exportScene.add(groom.mesh);
+          }
+          return await renderPortrait(renderer, exportScene, exportCamera, { ...detail, samples: sampleCount },
+            exportSignal, fraction => progress(`Rendering ${Math.round(fraction * 100)}%`),
+            (height, samples) => {
+              groom?.prepare(renderer, height, samples);
+              head.setScalpShadow(groom?.scalpShadow());
+            });
+        } finally {
+          head.setScalpShadow(active === 'fibres' ? preview?.scalpShadow() : undefined);
+          if (groom) {
+            exportScene.remove(groom.mesh);
+            groom.dispose();
+          }
+        }
+      };
+      try {
+        try {
+          return await run(budget.final, budget.samples);
+        } catch {
+          exportSignal.throwIfAborted();
+          progress('Nuovo tentativo con memoria ridotta');
+          return await run({ count: 20000, segments: 18, shadow: 512, height: 1500, supersample: 1, tile: 512 }, 0);
+        }
+      } finally {
+        signal.removeEventListener('abort', abort);
+        lifetime.signal.removeEventListener('abort', abort);
+        exporting = false;
+      }
+    },
+    view(angle: ViewAngle) {
+      stopMotion();
+      const target = controls.target;
+      const origin = new THREE.Spherical().setFromVector3(camera.position.clone().sub(target));
+      const distance = homeDistance();
+      const rotation = Math.atan2(Math.sin(viewPositions[angle] - origin.theta), Math.cos(viewPositions[angle] - origin.theta));
+      const started = performance.now();
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      function tick(now: number) {
+        const t = reduce ? 1 : Math.min(1, (now - started) / 450);
+        const step = 1 - (1 - t) ** 3;
+        const position = new THREE.Spherical(
+          THREE.MathUtils.lerp(origin.radius, distance, step),
+          THREE.MathUtils.lerp(origin.phi, Math.PI / 2 - .034, step),
+          origin.theta + rotation * step,
+        );
+        camera.position.setFromSpherical(position).add(target);
+        controls.update();
+        if (t < 1) transition = requestAnimationFrame(tick);
+      }
+      tick(started);
+    },
+    zoom(factor: number) {
+      const offset = camera.position.clone().sub(controls.target);
+      const origin = offset.length();
+      const axis = offset.normalize();
+      const distance = THREE.MathUtils.clamp((zoomTarget ?? origin) * factor, controls.minDistance, controls.maxDistance);
+      stopMotion();
+      zoomTarget = distance;
+      const started = performance.now();
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      function tick(now: number) {
+        const t = reduce ? 1 : Math.min(1, (now - started) / 310);
+        const step = 1 - (1 - t) ** 3;
+        camera.position.copy(controls.target).addScaledVector(axis, THREE.MathUtils.lerp(origin, distance, step));
+        controls.update();
+        if (t < 1) transition = requestAnimationFrame(tick);
+        else zoomTarget = undefined;
+      }
+      tick(started);
+    },
+    dispose() {
+      lifetime.abort();
+      update?.abort();
+      stopMotion();
+      hair.clear();
+      preview?.dispose();
+      legacy?.dispose();
+      observer.disconnect();
+      controls.dispose();
+      renderer.domElement.removeEventListener('webglcontextlost', contextLost);
+      renderer.dispose();
+      renderer.forceContextLoss();
+      renderer.domElement.remove();
+    },
+  };
+}

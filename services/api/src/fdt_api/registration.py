@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from fdt_registration import (apply_transform, fit_landmarks, register_images, register_surfaces,
                               transform_image_geometry, validate_rigid)
 from fdt_registration.rigid import validation_metrics
-from fdt_schema import ProvenanceStep, QCIssue, RegistrationSummary
+from fdt_schema import SYNTHETIC_NOTE, ProvenanceStep, QCIssue, RegistrationSummary, with_synthetic_note
 
 from . import glb, pipelines
 from .jobs import JobError
@@ -211,6 +211,9 @@ def _build_child(ctx, store, parent, child_id, result, fixed, moving, job_id):
         path.unlink()
     record = RegistrationSummary(parent_study_id=pid, fixed_source_id=fixed.id, moving_source_id=moving.id,
                                  input_sha256=[fixed.sha256, moving.sha256], **result.to_dict())
+    if fixed.synthetic or moving.synthetic:  # the alignment is (partly) derived from phantom data
+        record.synthetic_input = True
+        record.warnings.insert(0, SYNTHETIC_NOTE)
     for old_layer, layer in zip(parent.layers, child.layers):
         ctx.check_cancel()
         layer.id = id_map[old_layer.id]
@@ -247,6 +250,9 @@ def _build_child(ctx, store, parent, child_id, result, fixed, moving, job_id):
         layer.provenance.append(ProvenanceStep(step="rigid_registration", engine="fdt_registration",
                                               input_sha256=record.input_sha256, params=params))
         layer.notes.append("Spatial alignment ESTIMATED; acquisition/segmentation status describes the source anatomy")
+        if record.synthetic_input:
+            layer.synthetic = True
+            layer.notes = with_synthetic_note(layer.notes)
         record.moved_layer_ids.append(layer.id)
     if not record.moved_layer_ids:
         raise JobError("the moving source has no surface layer to register")

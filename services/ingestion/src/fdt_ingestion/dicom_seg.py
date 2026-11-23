@@ -9,6 +9,7 @@ import pydicom
 
 from .context import Ctx, Item, hash8
 from .sniff import sha256_file
+from .synthetic_detect import dicom_evidence
 from .volumes import _parse_error
 
 
@@ -120,16 +121,21 @@ def read_seg(path):
 def ingest_dicom_seg(ctx: Ctx, item: Item) -> None:
     sha = sha256_file(item.path)
     size = item.path.stat().st_size
+    try:  # evidence is taken from the raw header, before any metadata whitelist and even if the geometry fails
+        synth = dicom_evidence([pydicom.dcmread(str(item.path), stop_before_pixels=True, force=True)])
+    except Exception:
+        synth = []
     try:
         ds, lab, spacing, origin, direction, names, info, overlap = read_seg(item.path)
     except SegGeometryError as e:
         rec = ctx.add_source(filename=item.display, format="DICOM_SEG", sha256=sha, size_bytes=size,
-                             kind="METADATA", modality="SEG", warnings=[f"geometry not reconstructed: {e}"])
+                             kind="METADATA", modality="SEG", warnings=[f"geometry not reconstructed: {e}"],
+                             synthetic_evidence=synth)
         ctx.issue("ERROR", "SEG_GEOMETRY_UNRELIABLE",
                   f"{item.base}: DICOM SEG geometry cannot be reliably reconstructed ({e}); not loaded", rec.id)
         return
     except Exception as e:
-        _parse_error(ctx, item, "DICOM_SEG", sha, size, e)
+        _parse_error(ctx, item, "DICOM_SEG", sha, size, e, synth)
         return
     meta = {
         "SOPClassUID": "1.2.840.10008.5.1.4.1.1.66.4",
@@ -144,7 +150,8 @@ def ingest_dicom_seg(ctx: Ctx, item: Item) -> None:
     sid = ctx.register_volume(filename=item.display, fmt="DICOM_SEG", sha256=sha, size_bytes=size, array=lab,
                               spacing=spacing, origin=origin, direction=direction, is_label=True, modality="SEG",
                               metadata=meta, label_names=names or None,
-                              label_info={k: {"structure": v.get("label", "")} for k, v in info.items()})
+                              label_info={k: {"structure": v.get("label", "")} for k, v in info.items()},
+                              synthetic_evidence=synth)
     ctx.issue("INFO", "SEG_GRID_INFERRED", f"{item.base}: label grid reconstructed from SEG per-frame positions", sid)
     if overlap:
         ctx.issue("WARNING", "SEG_OVERLAP", f"{item.base}: overlapping segments; later segments overwrite earlier ones", sid)

@@ -184,7 +184,6 @@ export function Viewport({ vp }: { vp: ViewportPlan }) {
   return (
     <div className="viewport" data-testid={`viewport-${vp.id}`} style={{ cursor }}>
       <div ref={containerRef} className="viewport-canvas" />
-      {vp.label && <div className="viewport-tag">{vp.label}</div>}
       {glError && (
         <div className="viewport-overlay error" role="alert">
           3D rendering unavailable: {glError}
@@ -195,17 +194,18 @@ export function Viewport({ vp }: { vp: ViewportPlan }) {
           {empty}
         </div>
       )}
-      {!glError && !empty && loading && (
-        <div className="viewport-toast" role="status">
-          Loading meshes…
+      <div className="viewport-interface">
+        <div className="viewport-labels">
+          {vp.label && <div className="viewport-tag">{vp.label}</div>}
+          {!glError && !empty && loading && <div className="viewport-toast" role="status">Loading meshes…</div>}
         </div>
-      )}
-      {pickPlaneMode && vp.groups.includes('original') && (
-        <div className="viewport-hint" data-testid="pick-plane-hint">
-          Click on the bone to set the osteotomy plane point
+        <div className="viewport-hints" aria-live="polite">
+          {pickPlaneMode && vp.groups.includes('original') && (
+            <div className="viewport-hint" data-testid="pick-plane-hint">Click on the bone to set the osteotomy plane point</div>
+          )}
+          {measureMode && vp.id !== 'after' && <div className="viewport-hint">Measure: click two points on any surface</div>}
         </div>
-      )}
-      {measureMode && vp.id !== 'after' && <div className="viewport-hint">Measure: click two points on any surface</div>}
+      </div>
       {(viewMode === 'displacement' || viewMode === 'uncertainty') && vp.id === 'main' && <Legend kind={viewMode} />}
     </div>
   );

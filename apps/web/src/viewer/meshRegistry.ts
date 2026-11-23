@@ -1,12 +1,13 @@
 import type { BufferGeometry, Mesh } from 'three';
 import { Box3, Matrix4 } from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { api, isAbortError, type ApiClient } from '../api/client';
 import type { Layer, SimulationSummary } from '../api/types';
+import { registerMeshDisposer } from '../store/actions';
 import { computeRange } from './scalars';
 
 /** Parse a GLB (single mesh primitive, canonical LPS mm) into a BufferGeometry. Vertices are NOT rescaled. */
-export function parseGlb(buffer: ArrayBuffer): Promise<BufferGeometry> {
+export async function parseGlb(buffer: ArrayBuffer): Promise<BufferGeometry> {
+  const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
   return new Promise((resolve, reject) => {
     new GLTFLoader().parse(
       buffer,
@@ -92,6 +93,7 @@ export class MeshRegistry {
 }
 
 export const meshRegistry = new MeshRegistry();
+registerMeshDisposer(() => meshRegistry.dispose());
 
 async function pool<T>(items: T[], limit: number, fn: (t: T) => Promise<void>): Promise<void> {
   let i = 0;

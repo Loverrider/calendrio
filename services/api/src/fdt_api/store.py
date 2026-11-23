@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import time
 import uuid
@@ -104,6 +105,18 @@ def _safe_rel(rel: str) -> str:
     return "/".join(parts)
 
 
+def _storage_path(path: Path) -> Path:
+    if os.name != "nt":
+        return path
+    prefix = "\\\\?\\"
+    value = str(path)
+    if value.startswith(prefix):
+        return path
+    if value.startswith("\\\\"):
+        return Path(prefix + "UNC\\" + value[2:])
+    return Path(prefix + value)
+
+
 class _Sink:
     """Atomic writer for one stored file (encrypting when the study is encrypted)."""
 
@@ -145,8 +158,8 @@ class Store:
             settings = Settings(data_dir=Path(settings), encryption="disabled")
         self.st = settings
         self.root = Path(settings.data_dir).resolve()
-        self.studies_dir = self.root / "studies"
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.studies_dir = _storage_path(self.root / "studies")
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.root, 0o700)
         self.studies_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.scratch_root = Path(settings.scratch_path)
@@ -520,4 +533,15 @@ def _rmtree(d: Path) -> None:
                 os.chmod(p, 0o700)
         except OSError:
             pass
-    shutil.rmtree(d, ignore_errors=True)
+
+    def retry_read_only(function, path, error) -> None:
+        # On Windows an immutable original cannot be unlinked until its read-only flag is cleared.
+        if os.name == "nt" and function is os.unlink and isinstance(error[1], PermissionError) and not os.path.islink(path):
+            try:
+                if not os.stat(path, follow_symlinks=False).st_mode & stat.S_IWRITE:
+                    os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+                    function(path)
+            except OSError:
+                pass
+
+    shutil.rmtree(d, onerror=retry_read_only)

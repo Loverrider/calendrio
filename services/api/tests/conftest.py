@@ -1,6 +1,10 @@
 import base64
 import hashlib
+import json
+import os
 import shutil
+import subprocess
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -22,6 +26,48 @@ CHIN_CENTER = (2.5, -54.1, -6.4)
 MASTER_KEY = base64.b64encode(hashlib.sha256(b"fdt-test-master-key").digest()).decode()
 PW = "correct-horse-battery-1"
 _APPS: list = []  # (app, persistent)
+
+
+def assert_private_paths(paths: list[Path]) -> None:
+    if os.name != "nt":
+        for p in paths:
+            assert not (p.stat().st_mode & 0o077), p
+        return
+
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$sidType = [System.Security.Principal.SecurityIdentifier]
+$locations = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+function Read-AccessRules($acl) {
+    $acl.GetAccessRules($true, $true, $sidType) |
+        Where-Object AccessControlType -eq 'Allow' |
+        ForEach-Object { $_.IdentityReference.Value }
+}
+$private = [System.IO.Directory]::GetAccessControl($locations.reference)
+$trusted = @(Read-AccessRules $private)
+if (!$private.AreAccessRulesProtected -or !$trusted -or ($trusted | Where-Object { $_ -in @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545') })) {
+    throw 'The private reference directory has an unrestricted ACL'
+}
+foreach ($path in $locations.paths) {
+    $acl = if ([System.IO.Directory]::Exists($path)) {
+        [System.IO.Directory]::GetAccessControl($path)
+    } else {
+        [System.IO.File]::GetAccessControl($path)
+    }
+    $allowed = @(Read-AccessRules $acl)
+    if (!$allowed -or ($allowed | Where-Object { $_ -notin $trusted })) {
+        throw "Unexpected access rule on $path"
+    }
+}
+"""
+    code = base64.b64encode(script.encode("utf-16-le")).decode()
+    with tempfile.TemporaryDirectory(prefix=".acl-reference-", dir=paths[0].parent) as reference:
+        completed = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", code],
+            input=json.dumps({"reference": reference, "paths": [str(p) for p in paths]}),
+            capture_output=True, text=True, timeout=20)
+    if completed.returncode != 0:
+        pytest.fail(completed.stderr)
 
 
 def new_user(client: TestClient, username: str, role: str = "clinician", password: str = PW) -> str:

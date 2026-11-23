@@ -123,7 +123,12 @@ def test_originals_read_only_and_identical(shared):
     meta = store.study_meta(sid)
     recorded = {r["file"]: r for r in meta["originals"]}
     for p in files:
-        assert stat.S_IMODE(p.stat().st_mode) == 0o400 and p.name.endswith(".enc")
+        mode = p.stat()
+        if os.name == "nt":
+            assert mode.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+        else:
+            assert stat.S_IMODE(mode.st_mode) == 0o400
+        assert p.name.endswith(".enc")
         logical = "originals/" + p.name[: -len(".enc")]
         plain = b"".join(store.iter_chunks(sid, logical))
         assert recorded[logical]["sha256"] == hashlib.sha256(plain).hexdigest()

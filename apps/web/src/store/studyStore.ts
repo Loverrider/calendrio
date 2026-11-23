@@ -8,8 +8,7 @@ import type {
   StudyManifest,
   Vec3,
 } from '../api/types';
-import type { AnatomicalAxis } from '../core/lps';
-import { AXIS_LPS_INDEX } from '../core/lps';
+import { AXIS_LPS_INDEX, type AnatomicalAxis } from '../core/anatomicalAxes';
 import type { CameraPoseLps, ClippingState, SessionFile, SessionSnapshot } from '../core/session';
 import type { BeforeAfterLayout, LayerUi, ViewMode } from '../core/viewModes';
 import { hasMesh, modeAvailability } from '../core/viewModes';

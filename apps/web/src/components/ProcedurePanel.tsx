@@ -50,7 +50,7 @@ function VecFields({
   );
 }
 
-export function ProcedurePanel() {
+export function ProcedurePanel({ onPickPlane }: { onPickPlane?: () => void }) {
   const studyId = useStudyStore((s) => s.manifest?.study_id ?? null);
   const defaults = useStudyStore((s) => s.defaults);
   const form = useStudyStore((s) => s.procedure);
@@ -104,16 +104,26 @@ export function ProcedurePanel() {
 
   return (
     <div className="procedure-panel" data-testid="procedure-panel">
-      <ul className="families" aria-label="Procedure families">
-        {PROCEDURE_FAMILIES.map((f) => (
-          <li key={f.id}>
-            <button type="button" className={`family${f.implemented ? ' active' : ''}`} disabled={!f.implemented} aria-current={f.implemented ? 'true' : undefined} data-testid={`family-${f.id}`}>
-              <span>{f.label}</span>
-              {!f.implemented && <span className="small">not implemented</span>}
-            </button>
-          </li>
+      <div className="procedure-families">
+        {PROCEDURE_FAMILIES.filter((f) => f.implemented).map((f) => (
+          <button key={f.id} type="button" className="family active" aria-current="true" data-testid={`family-${f.id}`}>
+            {f.label}
+          </button>
         ))}
-      </ul>
+        <details className="other-families">
+          <summary>Other procedures</summary>
+          <ul className="families" aria-label="Other procedure families">
+            {PROCEDURE_FAMILIES.filter((f) => !f.implemented).map((f) => (
+              <li key={f.id}>
+                <button type="button" className="family" disabled data-testid={`family-${f.id}`}>
+                  <span>{f.label}</span>
+                  <span className="small">not implemented</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      </div>
 
       <h3>Genioplasty plan</h3>
       {defaults.state === 'loading' && <p className="muted">Loading defaults…</p>}
@@ -159,7 +169,10 @@ export function ProcedurePanel() {
             className={`btn${pickMode ? ' primary' : ''}`}
             aria-pressed={pickMode}
             data-testid="pick-plane"
-            onClick={() => setPickMode(!pickMode)}
+            onClick={() => {
+              setPickMode(!pickMode);
+              if (!pickMode) onPickPlane?.();
+            }}
           >
             {pickMode ? 'Click on the bone… (cancel)' : 'Pick plane point on bone'}
           </button>
@@ -185,7 +198,7 @@ export function ProcedurePanel() {
               ))}
             </ul>
           )}
-          <div className="row">
+          <div className="row procedure-actions">
             <button type="submit" className="btn primary grow" data-testid="run-simulation" disabled={running || errors.length > 0}>
               {running ? 'Running…' : 'Run simulation'}
             </button>

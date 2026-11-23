@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from conftest import MASTER_KEY, ingest, make_client, upload, wait_job, layer
+from conftest import MASTER_KEY, assert_private_paths, ingest, make_client, upload, wait_job, layer
 from fdt_api import crypto
 from fdt_api.crypto import DataKey, EncryptWriter, IntegrityError, decrypt_bytes, decrypt_chunks, encrypt_bytes
 
@@ -148,20 +148,22 @@ def test_everything_on_disk_is_ciphertext_and_scratch_is_clean(tmp_path, phantom
     assert job["status"] == "succeeded"
     r = c.get(f"{API}/studies/{sid}/procedures/genioplasty/defaults")
     assert r.json()["available"]
-    files = _enc_files(tmp_path / "data" / "studies" / sid)
+    study = tmp_path / "data" / "studies" / sid
+    files = _enc_files(study)
     assert files
     for p in files:
         assert p.name.endswith(".enc"), p  # originals, study.json, manifest, layers, labels, job logs: all encrypted
         assert p.read_bytes()[:4] == b"FDTE", p
-        assert (p.stat().st_mode & 0o077) == 0, f"{p} must not be group/world accessible"
-    assert any("/logs/" in str(p) for p in files)  # job logs are among them
+    assert_private_paths([study, *files])
+    assert any("logs" in p.relative_to(study).parts for p in files)
     # no plaintext anywhere under the data dir
     needle = (phantom_files["nifti"].read_bytes())[:200]
     for p in (tmp_path / "data").rglob("*"):
         if p.is_file() and p.suffix not in (".sqlite3", ".enc") and "sqlite" not in p.name:
             assert needle not in p.read_bytes()
     assert list((tmp_path / "data" / "scratch").iterdir()) == []  # per-job / per-request plaintext dirs are removed
-    assert oct((tmp_path / "data" / "studies" / sid).stat().st_mode & 0o777) == "0o700"
+    if os.name != "nt":
+        assert study.stat().st_mode & 0o777 == 0o700
 
 
 def test_tampered_ciphertext_is_refused_by_the_api(tmp_path, phantom_files):

@@ -118,6 +118,10 @@ class SourceRecord(_Base):
     unit_declared: Optional[Literal["mm", "m", "cm"]] = None
     member_files: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    # True when the source is (or may be) synthetic / phantom data, NOT patient measurements. Conservative: a false
+    # positive is acceptable, a miss is not. ``synthetic_evidence`` lists the short, PHI-free reasons.
+    synthetic: bool = False
+    synthetic_evidence: list[str] = Field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- layer
@@ -177,6 +181,7 @@ class Layer(_Base):
     geometry_stats: Optional[GeometryStats] = None
     artifact: Optional[str] = None
     notes: list[str] = Field(default_factory=list)
+    synthetic: bool = False  # derived (even partly) from synthetic / phantom input; see SourceRecord.synthetic
 
     @field_validator("transform")
     @classmethod
@@ -286,6 +291,7 @@ class SimulationSummary(_Base):
     ensemble: Optional[EnsembleSummary] = None
     data_status: DataStatus = DataStatus.ESTIMATED
     warnings: list[str] = Field(default_factory=lambda: ["Not clinically validated"])
+    synthetic_input: bool = False  # an input layer/source is synthetic / phantom data
     domain: Optional[dict[str, Any]] = None  # computational-domain crop (fdt_planning), if any
 
 
@@ -302,6 +308,7 @@ class RegistrationSummary(_Base):
     moved_layer_ids: list[str] = Field(default_factory=list)
     data_status: Literal["ESTIMATED"] = "ESTIMATED"
     warnings: list[str] = Field(default_factory=list)
+    synthetic_input: bool = False  # an input source is synthetic / phantom data
     created_at: str = Field(default_factory=utcnow_iso)
     engine_version: str = ENGINE_VERSION
 
@@ -316,6 +323,24 @@ class StudyManifest(_Base):
     qc: QCReport = Field(default_factory=QCReport)
     simulations: list[SimulationSummary] = Field(default_factory=list)
     registrations: list[RegistrationSummary] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- synthetic-data helpers
+# Single rule for "derived from synthetic input", shared by ingestion, reconstruction and the API.
+
+SYNTHETIC_ISSUE_CODE = "SYNTHETIC_DATA"
+SYNTHETIC_NOTE = "SYNTHETIC DATA: derived from synthetic/phantom input; not patient measurements."
+
+
+def is_synthetic_input(source_ids, sources) -> bool:
+    """True when any of ``source_ids`` is a synthetic source in ``sources`` (an iterable of SourceRecord)."""
+    wanted = set(source_ids or [])
+    return any(s.synthetic for s in sources if s.id in wanted)
+
+
+def with_synthetic_note(notes) -> list[str]:
+    """``notes`` as a new list that starts with SYNTHETIC_NOTE (present once)."""
+    return [SYNTHETIC_NOTE] + [n for n in (notes or []) if n != SYNTHETIC_NOTE]
 
 
 __all__ = [n for n in dir() if not n.startswith("_") and n not in

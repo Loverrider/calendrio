@@ -32,7 +32,7 @@ export function BottomBar() {
               aria-valuenow={Math.round(j.progress * 100)}
               data-testid="sim-job-progress"
             >
-              <div className={`progress-fill${j.status === 'failed' || j.status === 'cancelled' ? ' failed' : ''}`} style={{ width: `${Math.round(j.progress * 100)}%` }} />
+              <div className={`progress-fill${j.status === 'failed' || j.status === 'cancelled' ? ' failed' : ''}`} style={{ transform: `scaleX(${j.progress})` }} />
             </div>
             {j.error && <span className="small error-text">{j.error}</span>}
           </div>

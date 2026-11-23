@@ -5,7 +5,7 @@ export function ResultCard() {
   const sim = useStudyStore((s) => s.simulation);
   if (!sim) {
     return (
-      <p className="empty small" data-testid="no-simulation">
+      <p className="empty result-empty" data-testid="no-simulation">
         No simulation yet. Results appear here after a run.
       </p>
     );
@@ -27,6 +27,12 @@ export function ResultCard() {
           ))}
         </ul>
       )}
+      <dl className="result-displacement">
+        <dt>Displacement max / mean / p95</dt>
+        <dd data-testid="result-displacement">
+          {fmtNum(disp.max)} / {fmtNum(disp.mean)} / {fmtNum(disp.p95)} mm
+        </dd>
+      </dl>
       <dl className="kv">
         <dt>Converged</dt>
         <dd className={solver.converged ? 'ok-text' : 'error-text'} data-testid="result-converged">
@@ -48,10 +54,6 @@ export function ResultCard() {
         <dd>{fmtNum(quality.min_detJ_after, 3)}</dd>
         <dt>Min scaled Jacobian (before)</dt>
         <dd>{fmtNum(quality.min_scaled_jacobian_before, 3)}</dd>
-        <dt>Displacement max / mean / p95</dt>
-        <dd data-testid="result-displacement">
-          {fmtNum(disp.max)} / {fmtNum(disp.mean)} / {fmtNum(disp.p95)} mm
-        </dd>
         <dt>Wall time</dt>
         <dd>{fmtNum(solver.wall_time_s, 1)} s</dd>
         <dt>Ensemble</dt>
