@@ -28,12 +28,26 @@ export type BenchRenderOptions = {
   pitchDeg: number;
   width: number;
   height: number;
+  hair?: 'visible' | 'hidden';
+  // Transparent background (alpha 0 outside the subject); the default keeps the opaque stage colour.
+  transparent?: boolean;
+};
+
+export type BenchExportOptions = {
+  cameras: Array<{ name: string; yawDeg: number; pitchDeg: number; width: number; height: number }>;
+  commit: string;
+  subjectId: string;
+  synthetic: boolean;
+  // Base64 of files already rendered by the caller (web references), listed in scene.json with their sha256.
+  extraFiles?: Record<string, string>;
 };
 
 export type PartedBench = {
   ready(): boolean;
   info(): BenchInfo;
   renderView(options: BenchRenderOptions): Promise<string>;
+  // Every file of a parted-scene/1 directory (scene.json included) as base64, keyed by relative path.
+  exportScene(options: BenchExportOptions): Promise<Record<string, string>>;
 };
 
 declare global {

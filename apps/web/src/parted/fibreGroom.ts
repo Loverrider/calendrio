@@ -53,6 +53,7 @@ export function renderBudget(renderer: THREE.WebGLRenderer) {
   const low = software || (memory !== undefined && memory <= 4) || renderer.capabilities.maxTextureSize < 4096;
   const desktop = !low && /NVIDIA|Radeon RX|Intel.*Arc|Apple M/i.test(device);
   return {
+    profile: low ? 'low' : desktop ? 'desktop' : 'standard',
     pixelRatio: Math.min(1.75, Math.max(desktop ? 1.5 : 1, window.devicePixelRatio)),
     preview: { count: low ? 12000 : desktop ? 36000 : 20000, segments: low ? 14 : 20, shadow: low ? 384 : 768 },
     final: {

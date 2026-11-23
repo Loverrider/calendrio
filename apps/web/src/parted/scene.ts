@@ -6,10 +6,11 @@ import { fibreGroom, generateGroom, renderBudget } from './fibreGroom';
 import { groomSurface } from './groomSurface';
 import type { GroomData } from './groom';
 import { renderPortrait } from './renderPortrait';
+import { exportSceneFiles, stageLightSpecs } from './sceneExport';
 import {
   benchCameraPosition, benchEnabled, cameraFovDeg, cameraTarget, homeDistanceFor, minHomeDistance, widthFitFactor, yawFromTheta,
 } from './benchCamera';
-import type { BenchInfo, BenchRenderOptions, PartedBench } from './benchCamera';
+import type { BenchExportOptions, BenchInfo, BenchRenderOptions, PartedBench } from './benchCamera';
 import { demoHair } from './hairProfile';
 import type { HairProfile } from './hairProfile';
 import { analyze } from './vision';
@@ -36,12 +37,13 @@ const blobToDataUrl = (blob: Blob) => new Promise<string>((resolve, reject) => {
 });
 
 function stageLights(scene: THREE.Scene) {
-  scene.add(new THREE.HemisphereLight('#fff5e8', '#b38a67', 2.3));
-  const key = new THREE.DirectionalLight('#fff0d5', 2.45);
-  key.position.set(-3, 4, 4);
+  const { hemisphere, key: keySpec, fill: fillSpec } = stageLightSpecs;
+  scene.add(new THREE.HemisphereLight(hemisphere.sky, hemisphere.ground, hemisphere.intensity));
+  const key = new THREE.DirectionalLight(keySpec.color, keySpec.intensity);
+  key.position.set(...keySpec.position);
   scene.add(key);
-  const fill = new THREE.DirectionalLight('#eeeac6', 2.8);
-  fill.position.set(2, 2.1, -3);
+  const fill = new THREE.DirectionalLight(fillSpec.color, fillSpec.intensity);
+  fill.position.set(...fillSpec.position);
   scene.add(fill);
 }
 
@@ -171,7 +173,7 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
       render();
     },
     async exportPortrait(progress: (message: string) => void, signal: AbortSignal,
-      pose?: { camera: THREE.PerspectiveCamera; width: number; height: number }) {
+      pose?: { camera: THREE.PerspectiveCamera; width: number; height: number; hair?: 'visible' | 'hidden'; transparent?: boolean }) {
       if (exporting) throw new Error('Un rendering è già in corso.');
       exporting = true;
       const controller = new AbortController();
@@ -182,16 +184,18 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
       if (lifetime.signal.aborted || signal.aborted) abort();
       const key = keyFor(activeProfile);
       const exportCamera = pose?.camera ?? camera.clone();
-      const size = pose ? { width: pose.width, height: pose.height } : {};
+      const size = pose ? { width: pose.width, height: pose.height, transparent: pose.transparent === true } : {};
+      const hairHidden = pose?.hair === 'hidden';
       stopMotion();
       const exportScene = new THREE.Scene();
       exportScene.add(head.group.clone());
       stageLights(exportScene);
-      if (active === 'legacy' && legacy) exportScene.add(legacy.group.clone());
+      if (hairHidden) head.setLegacyTaper(false);
+      else if (active === 'legacy' && legacy) exportScene.add(legacy.group.clone());
       const run = async (detail: typeof budget.final, sampleCount: number) => {
         let groom: ReturnType<typeof fibreGroom> | undefined;
         try {
-          if (active === 'fibres' && surface) {
+          if (active === 'fibres' && surface && !hairHidden) {
             if (finalData?.key !== key || finalData.data.count !== detail.count) {
               progress('Preparazione delle fibre');
               finalData = { key, data: await generateGroom(surface, activeProfile, detail.count, exportSignal) };
@@ -222,6 +226,7 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
           return await run({ count: 20000, segments: 18, shadow: 512, height: 1500, supersample: 1, tile: 512 }, 0);
         }
       } finally {
+        if (hairHidden) head.setLegacyTaper(active === 'legacy');
         signal.removeEventListener('abort', abort);
         lifetime.signal.removeEventListener('abort', abort);
         exporting = false;
@@ -305,7 +310,8 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
       ready: () => !lifetime.signal.aborted && hair.children.length > 0 && (active === 'fibres' ? !!preview : !!legacy),
       info,
       async renderView(options: BenchRenderOptions) {
-        const { engine, yawDeg, pitchDeg, width, height } = options;
+        const { engine, yawDeg, pitchDeg, width, height, hair: hairMode = 'visible', transparent = false } = options;
+        if (hairMode !== 'visible' && hairMode !== 'hidden') throw new Error(`Stato dei capelli sconosciuto: ${String(hairMode)}`);
         if (engine !== 'fibres' && engine !== 'legacy') throw new Error(`Motore sconosciuto: ${String(engine)}`);
         if (![yawDeg, pitchDeg].every(Number.isFinite) || !(width >= 1) || !(height >= 1) || !Number.isInteger(width) || !Number.isInteger(height)) {
           throw new Error('Parametri di rendering non validi.');
@@ -320,9 +326,44 @@ export function mountViewer(host: HTMLElement, head: Head, onOrbit: () => void, 
         try {
           if (active !== engine) await viewer.setHair(activeProfile, engine);
           const { blob } = await viewer.exportPortrait(() => {}, new AbortController().signal,
-            { camera: poseCamera, width, height });
+            { camera: poseCamera, width, height, hair: hairMode, transparent });
           return await blobToDataUrl(blob);
         } finally {
+          if (active !== previous.engine && !lifetime.signal.aborted) {
+            await viewer.setHair(previous.profile, previous.engine).catch(() => undefined);
+          }
+        }
+      },
+      async exportScene(options: BenchExportOptions) {
+        if (lifetime.signal.aborted) throw new Error('Contesto grafico perso.');
+        if (exporting) throw new Error('Un rendering è già in corso.');
+        const previous = { engine: active, profile: activeProfile };
+        try {
+          if (active !== 'fibres') await viewer.setHair(activeProfile, 'fibres');
+          if (!surface) throw new Error('Superficie del cuoio capelluto non disponibile.');
+          // The same HD groom (profile, detail, seeds) that the HD portrait export uses.
+          const detail = budget.final;
+          const key = keyFor(activeProfile);
+          const exportSignal = new AbortController().signal;
+          if (finalData?.key !== key || finalData.data.count !== detail.count) {
+            finalData = { key, data: await generateGroom(surface, activeProfile, detail.count, exportSignal) };
+          }
+          exporting = true;
+          const extraFiles: Record<string, Uint8Array> = {};
+          for (const [path, base64] of Object.entries(options.extraFiles ?? {})) {
+            extraFiles[path] = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+          }
+          const files = await exportSceneFiles({
+            renderer, head, groom: finalData.data, detail: budget.profile, cameras: options.cameras, near: camera.near, far: camera.far,
+            commit: options.commit, subjectId: options.subjectId, synthetic: options.synthetic, extraFiles,
+          });
+          const encoded: Record<string, string> = {};
+          for (const [path, bytes] of Object.entries(files)) {
+            encoded[path] = (await blobToDataUrl(new Blob([bytes]))).replace(/^data:[^,]*,/, '');
+          }
+          return encoded;
+        } finally {
+          exporting = false;
           if (active !== previous.engine && !lifetime.signal.aborted) {
             await viewer.setHair(previous.profile, previous.engine).catch(() => undefined);
           }

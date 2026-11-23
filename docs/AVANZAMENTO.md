@@ -6,7 +6,7 @@ Piano: [PIANO-10-PROMPT.md](PIANO-10-PROMPT.md).
 | ---: | --- | --- |
 | 1 | Pulizia: solo Parted, baseline congelata | completato |
 | 2 | Definire e misurare l'accuratezza (protocollo, dati, benchmark) | in corso: strumenti pronti, mancano le foto reali |
-| 3 | Formato scena condiviso e motore di riferimento locale | da fare |
+| 3 | Formato scena condiviso e motore di riferimento locale | in corso |
 | 4 | Camere e geometria della testa accurate | da fare |
 | 5 | Pelle, luce e colore fedeli | da fare |
 | 6 | Analisi dei capelli dalle foto | da fare |
@@ -27,3 +27,10 @@ Piano: [PIANO-10-PROMPT.md](PIANO-10-PROMPT.md).
   SINTETICO in `docs/validation/report.md` (solo viste di costruzione). Le metriche dei capelli sono
   "non confrontabili" finché l'app mostra solo il taglio (fino al Prompt 7).
   Prossimo passo: foto reali di almeno 1 soggetto secondo `docs/CAPTURE.md`, poi validazione e chiusura del Prompt 2.
+- Prompt 3 (in corso, non committato al momento della nota):
+  - fatto: contratto `schema/parted-scene-1.schema.json` + `schema/README.md`; export web (`sceneExport.ts`,
+    hook `exportScene`, `tests/e2e/export-scene.js`, render web con alpha esatta), verificato: 24 test, e2e OK,
+    scena demo valida in `test-results/scene/demo`;
+  - in lavorazione: motore `engine/` (Blender Cycles via bpy), test camera/furnace, comando `parity`, ADR 0001-0002;
+  - da sapere: le curve del groom sono punti di controllo Catmull-Rom (15 per fibra) da tessellare come la GPU;
+    nella texture della testa restano 2 triangoli al polo con colori errati (zona coperta dai capelli).

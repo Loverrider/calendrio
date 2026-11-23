@@ -233,12 +233,20 @@ function skinMaterial(fit: ReturnType<typeof frontFit>, sides: ReturnType<typeof
       earZ: { value: earZ }, earLayer: { value: Number(earLayer) },
     },
     vertexShader: /* glsl */ `
+      #ifdef PARTED_BAKE
+      uniform float partedShift;
+      #endif
       varying vec3 surface;
       varying vec3 direction;
       void main() {
         surface = (modelMatrix * vec4(position, 1.0)).xyz;
         direction = normalize(mat3(modelMatrix) * normal);
+        #ifdef PARTED_BAKE
+        // Scene export only: rasterise into UV space (v runs top-down); partedShift wraps seam triangles.
+        gl_Position = vec4((uv.x + partedShift) * 2.0 - 1.0, 1.0 - 2.0 * uv.y, 0.0, 1.0);
+        #else
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        #endif
       }
     `,
     fragmentShader: /* glsl */ `
@@ -285,6 +293,11 @@ function skinMaterial(fit: ReturnType<typeof frontFit>, sides: ReturnType<typeof
           + .03 * cos(8.0 * q.z) - .025 * smoothstep(.65, 1.0, abs(q.x));
         float taper = smoothstep(perimeter - .115, perimeter + .075, surface.y)
           * (1.0 - smoothstep(.43, .80, q.z)) * (1.0 - earLayer);
+        #ifdef PARTED_BAKE
+        // Bake: the projected photo colour only, in sRGB; no stage light, scalp shadow or legacy taper.
+        gl_FragColor = vec4(mix(color * 12.92, 1.055 * pow(max(color, vec3(.0031308)), vec3(1.0 / 2.4)) - .055,
+          step(vec3(.0031308), color)), 1.0);
+        #else
         float grain = fract(sin(dot(floor(surface * 420.0), vec3(127.1, 311.7, 61.4))) * 43758.5453);
         color = mix(color, hairTone * (.62 + .52 * grain), legacyTaper * taper * (.63 + .33 * grain));
         float light = .80 + .24 * max(0.0, dot(n, normalize(vec3(-.32, .57, 1.0))));
@@ -302,6 +315,7 @@ function skinMaterial(fit: ReturnType<typeof frontFit>, sides: ReturnType<typeof
         gl_FragColor = vec4(color * light, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        #endif
       }
     `,
   });
@@ -334,7 +348,9 @@ function attachments(material: THREE.Material, earMaterial: THREE.Material, scal
   }
   const base = neckPoints.push(new THREE.Vector3(0, -.3, center)) - 1;
   for (let i = 0; i < count; i++) neckIndices.push(i, base, (i + 1) % count);
-  group.add(new THREE.Mesh(meshGeometry(neckPoints, neckIndices), material));
+  const neck = new THREE.Mesh(meshGeometry(neckPoints, neckIndices), material);
+  neck.name = 'neck';
+  group.add(neck);
   for (const side of [-1, 1]) {
     const shape = new THREE.SphereGeometry(1, 36, 26);
     const points = shape.attributes.position;
@@ -346,7 +362,10 @@ function attachments(material: THREE.Material, earMaterial: THREE.Material, scal
       points.setXYZ(i, side * faceWidth * .99 + x * .082 - side * bowl * .039, .535 + y * .171, earZ + z * .10 - y * .038);
     }
     shape.computeVertexNormals();
-    group.add(new THREE.Mesh(shape, earMaterial));
+    // The subject's right side is -x (the face looks towards +z).
+    const ear = new THREE.Mesh(shape, earMaterial);
+    ear.name = side < 0 ? 'ear_right' : 'ear_left';
+    group.add(ear);
   }
   return group;
 }
@@ -377,6 +396,7 @@ export function buildHead({ front, right, left, topology }: Inputs) {
   const earMaterial = skinMaterial(fit, sides, textures, scalp, earZ, true);
   const group = attachments(material, earMaterial, scalp, faceWidth, earZ, throat);
   const skull = new THREE.Mesh(completeHead(vertices, topology.indices, scalp, rearAt, throat), material);
+  skull.name = 'head';
   group.add(skull);
   const palettes = textures.filter(texture => texture.hairSamples > 35).map(texture => texture.hair);
   const fibreColor = palettes.reduce((sum, color) => sum.add(color), new THREE.Color(0, 0, 0))
@@ -385,6 +405,16 @@ export function buildHead({ front, right, left, topology }: Inputs) {
     group, scalp, skull, hairColor: textures[0].hair, skinColor: textures[0].tone,
     fibreColor: palettes.length ? fibreColor : textures[0].hair,
     frontView: { scan: front, projectX: fit.projectX, projectY: fit.projectY },
+    // Scene export only: the skin meshes (node names are the mesh names) and a UV-space bake variant of their material.
+    skinMeshes: () => group.children.filter((child): child is THREE.Mesh => child instanceof THREE.Mesh),
+    bakeMaterial(source: THREE.ShaderMaterial) {
+      return new THREE.ShaderMaterial({
+        uniforms: { ...source.uniforms, partedShift: { value: 0 } },
+        defines: { PARTED_BAKE: '' },
+        vertexShader: source.vertexShader, fragmentShader: source.fragmentShader,
+        side: THREE.DoubleSide, depthTest: false, depthWrite: false,
+      });
+    },
     setLegacyTaper(enabled: boolean) { material.uniforms.legacyTaper.value = Number(enabled); },
     setScalpShadow(shadow?: { texture: THREE.Texture; matrix: THREE.Matrix4 }) {
       material.uniforms.scalpShadowEnabled.value = Number(!!shadow);
