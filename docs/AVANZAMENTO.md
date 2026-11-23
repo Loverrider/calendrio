@@ -38,3 +38,6 @@ Piano: [PIANO-10-PROMPT.md](PIANO-10-PROMPT.md).
   79 test (camera vs cerchio analitico IoU ≥ 0,998; furnace pelle 0,9996, capelli 1,0000; determinismo CPU),
   ADR 0001-0002. Parità sagome web vs Cycles sulla demo: testa IoU 0,9997-0,9998 (gate 0,99), con capelli
   0,990-0,995. Render 256 spp: 6-9 s per camera su GPU. Prossimo: Prompt 4 (camere e geometria).
+- Prompt 4: progettato (in attesa del reset del limite). Progetto e brief pronti in `docs/briefs/prompt-4.md`;
+  schema esteso con campi opzionali (confidenza per vertice, camere delle foto). Da lanciare: brief E e W1
+  in parallelo, poi W2.

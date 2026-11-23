@@ -76,7 +76,8 @@
         "properties": {
           "name": { "type": "string", "pattern": "^[a-z0-9_]+$" },
           "material": { "const": "skin" },
-          "texture": { "type": "string", "description": "Baked skin texture (PNG, sRGB) for this node, path relative to the scene directory." }
+          "texture": { "type": "string", "description": "Baked skin texture (PNG, sRGB) for this node, path relative to the scene directory." },
+          "confidence_attribute": { "const": "_CONFIDENCE", "description": "Optional glTF vertex attribute: number of photos that observed the vertex (0 = estimated, 1 = one view, 2 = two or more)." }
         }
       }
     },
@@ -143,6 +144,10 @@
         "required": ["name", "position", "target", "up", "fov_y_deg", "width", "height", "near", "far"],
         "properties": {
           "name": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+          "kind": { "enum": ["view", "photo"], "description": "view = synthetic orbit camera; photo = fitted camera of an input photo. Missing means view." },
+          "source_photo_role": { "type": "string", "description": "Manifest role of the photo this camera was fitted to (kind photo only)." },
+          "intrinsics_status": { "enum": ["exif", "prior", "fitted", "measured"] },
+          "focal_px": { "type": "number", "exclusiveMinimum": 0 },
           "yaw_deg": { "type": "number" },
           "pitch_deg": { "type": "number" },
           "position": { "$ref": "#/$defs/vec3" },
