@@ -1,4 +1,4 @@
-"""parted-engine command line: validate, render, parity."""
+"""parted-engine command line: validate, render, parity, synth."""
 
 from __future__ import annotations
 
@@ -108,6 +108,24 @@ def cmd_parity(args: argparse.Namespace) -> int:
     return 0 if report["passed"] else 1
 
 
+def cmd_synth(args: argparse.Namespace) -> int:
+    scene = _load(args.scene)
+    if scene is None:
+        return 1
+    from . import render as render_mod
+    from . import synth as synth_mod
+    from .synth_rig import RigError, load_rig
+
+    try:
+        rig = load_rig(args.rig)
+        synth_mod.run_synth(scene, rig, Path(args.out), spp=args.spp, seed=args.seed, device=args.device)
+    except (RigError, synth_mod.SynthError, render_mod.DeviceError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(f"wrote synthetic subject {rig.name} to {args.out}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="parted-engine", description="Parted local reference engine (Blender Cycles).")
     sub = p.add_subparsers(dest="command", required=True)
@@ -134,6 +152,15 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--seed", type=int, default=0)
     q.add_argument("--device", choices=["auto", "gpu", "cpu"], default="auto")
     q.set_defaults(func=cmd_parity)
+
+    y = sub.add_parser("synth", help="render a synthetic benchmark subject (photos, EXIF, manifest, ground truth)")
+    y.add_argument("scene")
+    y.add_argument("--rig", required=True, help="rig JSON (see engine/rigs/)")
+    y.add_argument("--out", required=True, help="subject directory to write")
+    y.add_argument("--spp", type=int, default=128)
+    y.add_argument("--seed", type=int, default=0)
+    y.add_argument("--device", choices=["auto", "gpu", "cpu"], default="auto")
+    y.set_defaults(func=cmd_synth)
     return p
 
 

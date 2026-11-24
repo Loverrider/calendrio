@@ -1,4 +1,4 @@
-"""Command line: parted-bench validate | run | report | charuco."""
+"""Command line: parted-bench validate | run | report | charuco | geometry | calibrate."""
 
 from __future__ import annotations
 
@@ -63,6 +63,45 @@ def _cmd_charuco(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fmt_mm(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.3f}"
+
+
+def _cmd_geometry(args: argparse.Namespace) -> int:
+    from .geometry import run_geometry
+    from .report import regenerate
+
+    out_dir = Path(args.out)
+    target, report = run_geometry(Path(args.gt), Path(args.scene), out_dir, args.label)
+    shape = report["shape"]
+    for region in ("whole", "face"):
+        for mode in ("absolute", "aligned"):
+            block = shape[mode][region]
+            print(
+                f"{region:5s} {mode:8s} chamfer {_fmt_mm(block['chamfer_mm'])} mm  hd95 {_fmt_mm(block['hd95_mm'])} mm"
+            )
+    cameras = report["cameras"]["aligned"]
+    print(f"{len(cameras)} camera(s) compared; scale error (physical) {_fmt_mm(report['scale']['physical_error_pct'])} %")
+    md, js = regenerate(out_dir)
+    print(f"wrote {target}\nwrote {md}\nwrote {js}")
+    return 0
+
+
+def _cmd_calibrate(args: argparse.Namespace) -> int:
+    from .calibrate import calibrate_subject
+    from .manifest import resolve_subject_dir
+
+    target, result = calibrate_subject(resolve_subject_dir(args.subject_dir), args.k1)
+    for warning in result["warnings"]:
+        print(f"warning: {warning}")
+    print(
+        f"focal {result['focal_px']:.1f} px, reprojection RMS {result['reprojection_rms_px']:.3f} px, "
+        f"{result['n_corners']} corners, board tilt {result['board_tilt_deg']:.1f} deg"
+    )
+    print(f"wrote {target}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="parted-bench", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -88,6 +127,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("charuco", help="generate the printable ChArUco A4 board")
     p.add_argument("--out", required=True, help="output PNG, e.g. board.png")
     p.set_defaults(func=_cmd_charuco)
+
+    p = sub.add_parser("geometry", help="shape/pose/focal/scale error of an exported scene against a synthetic ground truth")
+    p.add_argument("--gt", required=True, help="<subject_dir>/ground_truth.json written by parted-engine synth")
+    p.add_argument("--scene", required=True, help="exported parted-scene/1 directory")
+    p.add_argument("--out", default=default_out, help="output folder (default: docs/validation)")
+    p.add_argument("--label", help="name of this reconstruction in the report (default: the scene folder name)")
+    p.set_defaults(func=_cmd_geometry)
+
+    p = sub.add_parser("calibrate", help="estimate the focal length from the ChArUco photo, write calibration.json")
+    p.add_argument("subject_dir", help="subject folder (or an id under $PARTED_DATA_DIR/subjects)")
+    p.add_argument("--k1", action="store_true", help="also estimate the radial distortion k1")
+    p.set_defaults(func=_cmd_calibrate)
     return parser
 
 

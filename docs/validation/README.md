@@ -57,6 +57,38 @@ uv sync --project tools/bench          # crea tools/bench/.venv con le versioni 
 3. Verificare la riproducibilità: rieseguire e confrontare gli sha256 di `docs/validation/subjects/*.json` (devono essere
    identici a parità di input, commit e versioni).
 
+## Verità sintetica: geometria, posa, focale, scala (Prompt 4)
+
+Il motore locale rende una testa nota da camere prospettiche note e l'app la ricostruisce; il benchmark misura l'errore.
+Tutti i risultati sono **SINTETICI** (non misure su volti reali).
+
+```powershell
+uv run --project engine parted-engine synth test-results/scene/demo --rig engine/rigs/studio-50mm.json --out test-results/synth/studio-50mm
+uv run --project engine parted-engine synth test-results/scene/demo --rig engine/rigs/phone-26mm.json --out test-results/synth/phone-26mm
+uv run --project tools/bench parted-bench validate test-results/synth/studio-50mm
+uv run --project tools/bench parted-bench geometry --gt test-results/synth/studio-50mm/ground_truth.json --scene <scena_esportata> --label v2 --out docs/validation
+```
+
+`geometry` scrive `<out>/geometry/<soggetto>.<etichetta>.json` e rigenera `report.md`/`report.json` con la sezione
+"Geometria — verità SINTETICA". Definizioni (anche nell'intestazione di `tools/bench/src/parted_bench/geometry.py`):
+
+- Superfici campionate per area (200k punti, seed fisso). **Chamfer** = media delle due distanze medie al campione più
+  vicino; **HD95** = massimo dei due 95° percentili; in unità scena e in mm (`meters_per_unit` della verità).
+  `sampling_floor` = la stessa superficie campionata due volte (circa 0,4 mm): nessuna ricostruzione può andare sotto.
+- *assoluto* = confronto diretto; *allineato* = dopo la similitudine migliore (scala, rotazione, traslazione) trovata con ICP
+  simmetrico troncato (trim 0,9; init: rotazione identità, scala = rapporto delle diagonali dei bbox, centri dei bbox).
+- *Viso* = nodo `head` con z maggiore del piano delle orecchie (z medio dei nodi `ear_*` della verità), misurato contro la
+  superficie `head` dell'altra mesh; *testa intera* = tutti i nodi.
+- Camere con `source_photo_role`: errore di rotazione (angolo di R_rec R_gt^T), di posizione (% della distanza
+  camera-bersaglio), di focale (%, in pixel normalizzati all'altezza immagine della verità), sia assoluti sia dopo la
+  similitudine. Scala: `raw_error_pct` = `meters_per_unit` della scena contro la verità; `physical_error_pct` tiene conto
+  dell'unità cambiata dall'allineamento; `null` se la scena non ha `meters_per_unit`.
+
+Calibrazione dalla tavola ChArUco (foto `charuco`): `parted-bench calibrate <soggetto> [--k1]` stima la focale (punto
+principale al centro, pixel quadrati) e scrive `calibration.json` (`focal_px`, RMS di riproiezione, inclinazione della
+tavola, `status: "measured"`). Con una sola vista planare la **tavola va inclinata** (20-40 gradi): frontale pura non
+separa focale e distanza (il comando avvisa sotto i 10 gradi). `k1` da una sola vista è debole, quindi è opzionale.
+
 ## Stato dei capelli nei render
 
 Parted oggi rende sempre il taglio di destinazione (Middle Part), non i capelli attuali del soggetto

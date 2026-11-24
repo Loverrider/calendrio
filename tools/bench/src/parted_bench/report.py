@@ -54,6 +54,11 @@ def load_subject_results(out_dir: Path) -> list[dict[str, Any]]:
     return results
 
 
+def load_geometry_results(out_dir: Path) -> list[dict[str, Any]]:
+    folder = out_dir / "geometry"
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("*.json"))] if folder.is_dir() else []
+
+
 def aggregate(results: list[dict[str, Any]]) -> dict[str, Any]:
     raw: dict[tuple, list[float]] = {}
     ratio_raw: dict[tuple, list[float]] = {}
@@ -234,11 +239,85 @@ def render_markdown(report: dict[str, Any], generated_at: str) -> str:
     return "\n".join(out)
 
 
+def geometry_summary(geo: dict[str, Any]) -> dict[str, Any]:
+    aligned = list(geo["cameras"]["aligned"].values())
+    absolute = list(geo["cameras"]["absolute"].values())
+
+    def worst(items: list[dict[str, Any]], key: str, absolute_value: bool = False) -> float | None:
+        values = [c[key] for c in items if isinstance(c.get(key), (int, float))]
+        if absolute_value:
+            values = [abs(v) for v in values]
+        return max(values) if values else None
+
+    shape = geo["shape"]
+    keys = ("chamfer_mm", "hd95_mm")
+    return {
+        "subject_id": geo["subject_id"],
+        "label": geo["label"],
+        "absolute": {r: {k: shape["absolute"][r][k] for k in keys} for r in ("whole", "face")},
+        "aligned": {r: {k: shape["aligned"][r][k] for k in keys} for r in ("whole", "face")},
+        "alignment_scale": shape["alignment"]["scale"],
+        "rotation_error_deg_max": worst(aligned, "rotation_error_deg"),
+        "rotation_error_deg_max_absolute": worst(absolute, "rotation_error_deg"),
+        "position_error_pct_max": worst(aligned, "position_error_pct_of_distance"),
+        "focal_error_abs_pct_max": worst(aligned, "focal_error_pct", absolute_value=True),
+        "scale_error_pct_raw": geo["scale"]["raw_error_pct"],
+        "scale_error_pct_physical": geo["scale"]["physical_error_pct"],
+    }
+
+
+GEOMETRY_EXPLANATION = """\
+Errori contro la **verità sintetica** (`parted-engine synth` + `parted-bench geometry`): la geometria ricostruita
+dall'app è confrontata con la mesh nota da cui sono state renderizzate le foto. Sono risultati SINTETICI, non una
+misura su volti reali. Superfici campionate in modo uniforme (seed fisso, 200k punti); **Chamfer** = media delle due
+distanze medie al punto più vicino; **HD95** = massimo dei due 95° percentili; in mm con il `meters_per_unit` della
+verità. *assoluto* = confronto diretto (stessi assi e origine); *allineato* = dopo la migliore similitudine (scala,
+rotazione, traslazione) trovata con ICP simmetrico troncato. *Viso* = nodo `head` davanti al piano delle orecchie;
+*testa intera* = tutti i nodi. Pose: errore di rotazione (gradi), di posizione (% della distanza camera-testa) e di
+focale (% con focali in pixel normalizzate all'altezza immagine), per ogni camera con `source_photo_role`; il valore
+mostrato è il caso peggiore sulle camere. Scala: `raw` confronta direttamente `meters_per_unit`; `fisico` tiene conto
+del cambio di unità dato dall'allineamento (`mpu / (scala_allineamento · mpu_verità) - 1`).
+"""
+
+
+def _geometry_markdown(summaries: list[dict[str, Any]]) -> list[str]:
+    def f(value: Any) -> str:
+        return "n/d" if value is None else _fmt(value)
+
+    out = ["", "## Geometria — verità SINTETICA (non è una misura su volti reali)", "", GEOMETRY_EXPLANATION]
+    out += [
+        (
+            "| Soggetto | Ricostruzione | Testa assoluto Chamfer / HD95 (mm) | Testa allineato Chamfer / HD95 (mm) | "
+            "Viso allineato Chamfer / HD95 (mm) | Rotazione max (°) ass. / all. | Posizione max (%) | "
+            "Focale max (%) | Scala raw / fisica (%) |"
+        ),
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for s in summaries:
+        a, b, fa = s["absolute"]["whole"], s["aligned"]["whole"], s["aligned"]["face"]
+        out.append(
+            f"| `{s['subject_id']}` **SINTETICO** | `{s['label']}` | {f(a['chamfer_mm'])} / {f(a['hd95_mm'])} | "
+            f"{f(b['chamfer_mm'])} / {f(b['hd95_mm'])} | {f(fa['chamfer_mm'])} / {f(fa['hd95_mm'])} | "
+            f"{f(s['rotation_error_deg_max_absolute'])} / {f(s['rotation_error_deg_max'])} | "
+            f"{f(s['position_error_pct_max'])} | {f(s['focal_error_abs_pct_max'])} | "
+            f"{f(s['scale_error_pct_raw'])} / {f(s['scale_error_pct_physical'])} |"
+        )
+    return out
+
+
 def regenerate(out_dir: Path) -> tuple[Path, Path]:
     results = load_subject_results(out_dir)
     report = aggregate(results)
+    geometry = [geometry_summary(g) for g in load_geometry_results(out_dir)]
+    if geometry:
+        report["geometry_synthetic"] = geometry
     write_json(out_dir / "report.json", report)
     generated_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%d %H:%M")
     md_path = out_dir / "report.md"
-    md_path.write_text(render_markdown(report, generated_at), encoding="utf-8", newline="\n")
+    markdown = render_markdown(report, generated_at)
+    if geometry:  # synthetic geometry section goes before the metric explanations
+        marker = "## Come leggere le metriche"
+        head, sep, tail = markdown.partition(marker)
+        markdown = "\n".join([head.rstrip("\n"), *_geometry_markdown(geometry), "", sep + tail])
+    md_path.write_text(markdown, encoding="utf-8", newline="\n")
     return md_path, out_dir / "report.json"

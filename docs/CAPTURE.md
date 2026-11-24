@@ -46,7 +46,8 @@ Una cartella per soggetto, un file per ruolo. Il ruolo è quello scritto nel `ma
 ### 2.4 Calibrazione
 
 - [ ] `charuco` (`use: calibration`): la tavola ChArUco tenuta **all'altezza del viso**, a circa la stessa distanza del
-  soggetto, piana, frontale alla camera, con tutta la tavola nell'inquadratura. Stesso zoom e stessa camera delle foto
+  soggetto, piana e **inclinata di 20–40° rispetto alla camera** (una tavola perfettamente frontale non permette di
+  separare focale e distanza), con tutta la tavola nell'inquadratura. Stesso zoom e stessa camera delle foto
   del soggetto.
 - [ ] `gray_card` (`use: calibration`): il cartoncino grigio (o il foglio bianco) tenuto all'altezza del viso **sotto la
   stessa luce**, che riempie la parte centrale dell'inquadratura (il benchmark usa il 30% centrale).

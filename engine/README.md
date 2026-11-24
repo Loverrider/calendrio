@@ -23,6 +23,7 @@ uv run --project engine parted-engine validate <scena>
 uv run --project engine parted-engine render <scena> --camera <nome|all> --spp 128 --seed 0 \
     --device auto|gpu|cpu [--no-hair] [--denoise] --out <cartella>
 uv run --project engine parted-engine parity <scena> --out <cartella> [--spp 16]
+uv run --project engine parted-engine synth <scena> --rig engine/rigs/studio-50mm.json --out <soggetto> [--spp 128]
 ```
 
 - `validate`: schema JSON, sha256 e dimensione di ogni file, percorsi sicuri, conteggi di
@@ -36,6 +37,24 @@ uv run --project engine parted-engine parity <scena> --out <cartella> [--spp 16]
   capelli, soglia alpha > 0,5, IoU solo testa e con capelli, F-score di bordo (tolleranza 1% della
   diagonale), `parity.json`, `parity.md`, immagini `<camera>.diff.png`. Exit != 0 se un IoU solo
   testa è < 0,99.
+
+- `synth`: soggetto sintetico per il benchmark (Prompt 4). Rende la testa della scena da camere **prospettiche note**
+  (rig JSON in `engine/rigs/`: `studio-50mm` = tutte le viste 50 mm equivalenti a 1,6 m; `phone-26mm` = 26 mm equivalenti,
+  fattore di crop 6,1, a 0,6 m, prospettiva forte; 2304x3072, 8 camere: front/right/left di costruzione,
+  three_quarter_left/right, back, top di validazione, front_reshot rumore con piccola deviazione di posa). Foto JPEG
+  qualità 95 su sfondo grigio piatto (pelle emissiva + capelli, composizione su sfondo, nessuna trasparenza) con EXIF
+  `FocalLength` e `FocalLengthIn35mmFilm`; scrive `<ruolo>.jpg`, `manifest.json` (`parted-subject/1`, sintetico),
+  `ground_truth.json` (`parted-ground-truth/1`) e `geometry.glb` copiato dalla scena. Seed per foto = `--seed` + indice.
+
+### Verità sintetica (`ground_truth.json`)
+
+- Assi come la scena; yaw/pitch come il benchmark (yaw 0 frontale, +90 = camera a destra del soggetto = -X, pitch + = camera
+  sopra); `roll_deg` ruota l'up verso la destra camera. Bersaglio = centro del bbox del nodo `head` (o `target` del rig).
+- Camere in convenzione **OpenCV** (x destra, y giù, z avanti): `X_cam = R X_scena + t`, pixel = `K X_cam / z`, pixel (0,0) =
+  angolo in alto a sinistra del primo pixel. `f_px = focal35 * diagonale_px / 43,27`, pixel quadrati, punto principale al
+  centro, nessuna distorsione. Per camera: `K`, `R`, `t`, `focal_px`, `focal35`, `width`, `height`, `position`, angoli, sha256.
+- `meters_per_unit = 0,185 m / altezza del viso`; altezza del viso = max y - min y dei vertici del nodo `head` con
+  |x| < 2% della larghezza della testa e z > 0 (striscia mediana frontale). Valore e regola sono in `ground_truth.json`.
 
 Test (da dentro `engine/`): `uv run pytest -q` e `uv run ruff check .`.
 
