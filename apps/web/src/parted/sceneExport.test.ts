@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  buildSceneJson, dilateTexels, encodeGroom, groomCurves, sceneCamera, sphericalUv, stageLightSpecs, unwrapSpherical,
+  buildSceneJson, dilateTexels, encodeGroom, groomCurves, photoCameraJson, sceneCamera, sphericalUv, stageLightSpecs, unwrapSpherical,
   type GroomCurves,
 } from './sceneExport';
+import { intrinsicsFromFocal35, poseFromYawPitch } from './geometry/camera';
 import { allocateGroom, strandPoints } from './groom';
 import { cameraFovDeg, cameraTarget } from './benchCamera';
 import schema from '../../../../schema/parted-scene-1.schema.json';
@@ -175,5 +176,48 @@ describe('scene.json', () => {
     expect(() => sceneCamera({ name: 'Bad Name', yawDeg: 0, pitchDeg: 0, width: 10, height: 10 }, .05, 30)).toThrow();
     expect(() => buildSceneJson({ ...input, nodes: ['Head'] })).toThrow();
     expect(() => buildSceneJson({ ...input, files: [{ path: '../x.png', sha256: '0'.repeat(64), bytes: 1 }] })).toThrow();
+  });
+
+  it('writes v2 photo cameras, estimated units and _CONFIDENCE node metadata conforming to schema', () => {
+    const intr = intrinsicsFromFocal35(26, 960, 1280, 'exif', 0.03);
+    const pose = poseFromYawPitch(90, 0, 4.2, [0, 0.603, -0.1]);
+    const photoCam = { role: 'right', pose, intrinsics: intr, width: 960, height: 1280 };
+    const camJson = photoCameraJson(photoCam, 0.05, 30);
+    expect(camJson).toMatchObject({
+      name: 'photo_right', kind: 'photo', source_photo_role: 'right',
+      intrinsics_status: 'exif', focal_px: intr.fx, width: 960, height: 1280,
+    });
+    expect(camJson.yaw_deg).toBeCloseTo(90, 4);
+    expect(camJson.pitch_deg).toBeCloseTo(0, 4);
+
+    const scene = buildSceneJson({
+      ...input,
+      metersPerUnit: 0.165,
+      photoCameras: [photoCam],
+      confidenceNodes: ['head'],
+    }) as Record<string, any>;
+
+    expect(scene.units).toEqual({ name: 'scene', meters_per_unit: 0.165, meters_per_unit_status: 'estimated' });
+    expect(scene.nodes).toEqual([
+      { name: 'head', material: 'skin', texture: 'skin_head.png', confidence_attribute: '_CONFIDENCE' },
+      { name: 'ear_left', material: 'skin', texture: 'skin_ear_left.png' },
+    ]);
+    expect(scene.cameras).toHaveLength(2);
+    expect(scene.cameras[1]).toMatchObject({
+      name: 'photo_right', kind: 'photo', source_photo_role: 'right', intrinsics_status: 'exif', focal_px: intr.fx,
+    });
+
+    const checkRequired = (node: any, value: any, where: string) => {
+      for (const key of node.required ?? []) expect(value, `${where}.${key}`).toHaveProperty(key);
+      for (const [key, child] of Object.entries<any>(node.properties ?? {})) {
+        if (value?.[key] === undefined || typeof value[key] !== 'object' || value[key] === null) continue;
+        if (Array.isArray(value[key])) {
+          if (child.items?.required) value[key].forEach((item: any, i: number) => checkRequired(child.items, item, `${where}.${key}[${i}]`));
+        } else if (child.required || child.properties) {
+          checkRequired(child, value[key], `${where}.${key}`);
+        }
+      }
+    };
+    checkRequired(schema, scene, 'scene');
   });
 });

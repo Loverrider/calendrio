@@ -1,5 +1,5 @@
 // Accuracy benchmark: renders the reconstructed head at the pose of every photo in a subject manifest.
-//   node tests/e2e/bench-render.js --subject <dir> --out <dir> [--engine fibres|legacy|both] [--height 1500]
+//   node tests/e2e/bench-render.js --subject <dir> --out <dir> [--engine fibres|legacy|both] [--height 1500] [--geometry v1|v2]
 // Env: PARTED_TEST_URL (default http://127.0.0.1:4173/), PARTED_CHROME (default 'chrome'), PARTED_SOFTWARE=1.
 // Yaw: 0 = frontal, positive = camera towards the subject's right side. Pitch: positive = camera above.
 const assert = require('node:assert/strict');
@@ -8,7 +8,7 @@ const path = require('node:path');
 const { buildModel, gitCommit, hairState, loadManifest, openSession, parseFlags, parseHeight, photoPose, photoSize } = require('./bench-lib');
 
 function parseArgs(argv) {
-  const args = parseFlags(argv, { engine: 'both', height: 1500 }, ['subject', 'out']);
+  const args = parseFlags(argv, { engine: 'both', height: 1500, geometry: 'v2' }, ['subject', 'out']);
   args.height = parseHeight(args.height);
   assert.ok(['fibres', 'legacy', 'both'].includes(args.engine), '--engine deve essere fibres, legacy o both');
   return args;
@@ -22,7 +22,7 @@ async function main() {
   const engines = args.engine === 'both' ? ['fibres', 'legacy'] : [args.engine];
   await mkdir(out, { recursive: true });
 
-  const session = await openSession();
+  const session = await openSession(args.geometry);
   const { browser, page, url, errors, requests, gpu } = session;
   try {
     const info = await buildModel(session, construction);
@@ -71,7 +71,7 @@ async function main() {
 
     const commit = gitCommit();
     await writeFile(path.join(out, 'run.json'), JSON.stringify({
-      app_url: url.href, hair_state: hairState, subject_id: manifest.subject_id, engines, gpu_renderer: gpu.renderer, gpu_samples: gpu.samples,
+      app_url: url.href, geometry: args.geometry, hair_state: hairState, subject_id: manifest.subject_id, engines, gpu_renderer: gpu.renderer, gpu_samples: gpu.samples,
       timestamp: new Date().toISOString(), git_commit: commit,
     }, null, 2));
 

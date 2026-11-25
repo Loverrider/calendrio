@@ -3,6 +3,8 @@
 import * as THREE from 'three';
 import { strandPoints, type GroomData } from './groom';
 import { benchCameraPosition, cameraFovDeg, cameraTarget, homeDistanceFor, type Vec3 } from './benchCamera';
+import { cameraCenter, yawPitchFromPose, type Intrinsics, type Pose } from './geometry/camera';
+import { computeVertexConfidence, type ConfidenceView } from './geometry/confidence';
 
 // The stage lights, shared by the live viewer (scene.ts) and the scene export. Directional lights aim at the origin.
 export const stageLightSpecs = {
@@ -205,8 +207,36 @@ export function sceneCamera(request: SceneCameraRequest, near: number, far: numb
   };
 }
 
+// Geometry v2: a camera fitted to one of the input photos (scene.json cameras[] with kind "photo").
+export type PhotoCamera = {
+  role: string; pose: Pose; intrinsics: Intrinsics; width: number; height: number;
+  // true where the pixel (u, v) of the photo belongs to the subject (used for the vertex confidence).
+  mask?: (u: number, v: number) => boolean;
+};
+
+export function photoCameraJson(camera: PhotoCamera, near: number, far: number) {
+  const position = cameraCenter(camera.pose);
+  const { R } = camera.pose;
+  const distance = Math.hypot(position[0] - cameraTarget[0], position[1] - cameraTarget[1], position[2] - cameraTarget[2]);
+  const { yawDeg, pitchDeg } = yawPitchFromPose(camera.pose, [...cameraTarget] as Vec3);
+  const name = `photo_${camera.role}`;
+  if (!nodePattern.test(name)) throw new Error(`Nome camera non valido: ${name}`);
+  return {
+    name, kind: 'photo' as const, source_photo_role: camera.role, intrinsics_status: camera.intrinsics.status,
+    focal_px: camera.intrinsics.fy, yaw_deg: yawDeg, pitch_deg: pitchDeg,
+    position: position as Vec3,
+    // The optical axis is the third row of R; the camera "down" is the second row (OpenCV), so up is its opposite.
+    target: [0, 1, 2].map(i => position[i] + R[6 + i] * distance) as Vec3,
+    up: [-R[3], -R[4], -R[5]] as Vec3,
+    fov_y_deg: 2 * Math.atan(camera.height / 2 / camera.intrinsics.fy) * 180 / Math.PI,
+    width: camera.width, height: camera.height, near, far,
+  };
+}
+
 export type SceneJsonInput = {
   commit: string; subjectId: string; synthetic: boolean; notes?: string;
+  // Geometry v2 only.
+  metersPerUnit?: number; photoCameras?: PhotoCamera[]; confidenceNodes?: string[];
   files: SceneFileEntry[]; nodes: string[]; hairColorLinear: [number, number, number];
   curveCount: number; pointCount: number; detail: string; cameras: SceneCameraRequest[]; near: number; far: number;
 };
@@ -231,11 +261,16 @@ export function buildSceneJson(input: SceneJsonInput) {
       app: 'parted-web' as const, commit: input.commit, subject_id: input.subjectId, synthetic: input.synthetic,
       ...(input.notes ? { notes: input.notes } : {}),
     },
-    units: { name: 'scene' as const, meters_per_unit: null, meters_per_unit_status: 'unknown' as const },
+    units: input.metersPerUnit
+      ? { name: 'scene' as const, meters_per_unit: input.metersPerUnit, meters_per_unit_status: 'estimated' as const }
+      : { name: 'scene' as const, meters_per_unit: null, meters_per_unit_status: 'unknown' as const },
     axes: { up: '+Y' as const, face_forward: '+Z' as const, handedness: 'right' as const },
     color: { working_space: 'linear-rec709' as const, texture_encoding: 'srgb' as const, output_transform: 'srgb-standard' as const },
     files: input.files,
-    nodes: input.nodes.map(name => ({ name, material: 'skin' as const, texture: `skin_${name}.png` })),
+    nodes: input.nodes.map(name => ({
+      name, material: 'skin' as const, texture: `skin_${name}.png`,
+      ...(input.confidenceNodes?.includes(name) ? { confidence_attribute: '_CONFIDENCE' as const } : {}),
+    })),
     geometry_file: 'geometry.glb' as const,
     materials: {
       skin: { model: 'photo_emission' as const, status: 'estimated' as const },
@@ -248,7 +283,10 @@ export function buildSceneJson(input: SceneJsonInput) {
       engine: 'fibres' as const, hair_state: 'middle_part_cut' as const, groom_file: 'groom.bin' as const,
       curve_count: input.curveCount, point_count: input.pointCount, detail: input.detail,
     },
-    cameras: input.cameras.map(camera => sceneCamera(camera, input.near, input.far)),
+    cameras: [
+      ...input.cameras.map(camera => sceneCamera(camera, input.near, input.far)),
+      ...(input.photoCameras ?? []).map(camera => photoCameraJson(camera, input.near, input.far)),
+    ],
     lights: [
       { type: 'hemisphere' as const, sky_color_srgb: hemisphere.sky, ground_color_srgb: hemisphere.ground, intensity: hemisphere.intensity },
       directional(key), directional(fill),
@@ -265,6 +303,8 @@ export async function sha256Hex(bytes: Uint8Array) {
 // ---------------------------------------------------------------- bake + export (browser only)
 
 export type ExportableHead = {
+  // Geometry v2 only: the fitted photo cameras and the estimated metric scale.
+  v2?: { photoCameras: PhotoCamera[]; metersPerUnit?: { metersPerUnit: number; sigmaRel: number; interval: [number, number]; irisDiameterUnits: number } };
   group: THREE.Group;
   fibreColor: THREE.Color;
   skinMeshes(): THREE.Mesh[];
@@ -337,6 +377,19 @@ async function encodePng(rgba: Uint8Array, size: number) {
   return { png, preview };
 }
 
+function v2Notes(v2: NonNullable<ExportableHead['v2']>) {
+  const scale = v2.metersPerUnit;
+  return ' Geometry v2 (perspective multi-view fit): cameras with kind "photo" are the fitted cameras of the three construction photos '
+    + '(intrinsics from EXIF 35 mm equivalent when present, else a 50 mm +-40% prior; principal point at the centre, no distortion). '
+    + (scale
+      ? `meters_per_unit is estimated from the iris diameter (11.7 +- 0.5 mm): ${scale.metersPerUnit.toPrecision(5)} m/unit, 95% interval `
+        + `[${scale.interval[0].toPrecision(5)}, ${scale.interval[1].toPrecision(5)}] (relative sigma ${(scale.sigmaRel * 100).toFixed(1)}%). `
+      : 'meters_per_unit could not be estimated (iris landmarks missing). ')
+    + 'Skull (ellipsoid and rear profile), ears and neck are estimated, not observed: _CONFIDENCE is 2 where two or more photos see the vertex, '
+    + '1 for one photo, 0 where the surface is only estimated. '
+    + 'In the joint fit the skull silhouette residual is one-sided on every boundary (profile pitch is estimated from the acquisition prior, not observed); rear profile and crown height are unprojected with the fitted perspective cameras (hair-aware margin where the silhouette edge is hair).';
+}
+
 export async function exportSceneFiles(params: SceneExportParams): Promise<Record<string, Uint8Array>> {
   const { renderer, head, groom } = params;
   head.group.updateWorldMatrix(true, true);
@@ -345,19 +398,46 @@ export async function exportSceneFiles(params: SceneExportParams): Promise<Recor
   const exportScene = new THREE.Scene();
   const centers = new Map<string, number[]>();
   const stats: string[] = [];
+  type Prepared = { mesh: THREE.Mesh; name: string; center: number[]; unwrapped: Unwrapped };
+  const prepared: Prepared[] = [];
   for (const mesh of head.skinMeshes()) {
     const name = mesh.name;
-    if (!nodePattern.test(name) || nodes.includes(name)) throw new Error(`Nome del nodo non valido o duplicato: "${name}"`);
+    if (!nodePattern.test(name) || prepared.some(entry => entry.name === name)) throw new Error(`Nome del nodo non valido o duplicato: "${name}"`);
     mesh.updateWorldMatrix(true, false);
     const world = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
     world.computeBoundingBox();
     const center = world.boundingBox!.getCenter(new THREE.Vector3()).toArray();
     const unwrapped = unwrapSpherical(world.attributes.position.array, world.attributes.normal.array, world.index!.array, center);
     world.dispose();
+    prepared.push({ mesh, name, center, unwrapped });
+  }
+  // Geometry v2: per-vertex confidence (photos that observed the vertex, 2 = two or more), with every skin mesh as occluder.
+  const confidence = new Map<string, Float32Array>();
+  if (head.v2) {
+    const offsets: number[] = [];
+    const positions: number[] = [], indices: number[] = [], normals: number[] = [];
+    for (const { unwrapped } of prepared) {
+      offsets.push(positions.length / 3);
+      const base = positions.length / 3;
+      for (let i = 0; i < unwrapped.positions.length; i++) { positions.push(unwrapped.positions[i]); normals.push(unwrapped.normals[i]); }
+      for (let i = 0; i < unwrapped.indices.length; i++) indices.push(unwrapped.indices[i] + base);
+    }
+    const views: ConfidenceView[] = head.v2.photoCameras.map(camera => ({
+      pose: camera.pose, intrinsics: camera.intrinsics, width: camera.width, height: camera.height, mask: camera.mask,
+    }));
+    const result = computeVertexConfidence(positions, indices, views, normals);
+    prepared.forEach(({ name, unwrapped }, i) => {
+      confidence.set(name, Float32Array.from(result.confidence.subarray(offsets[i], offsets[i] + unwrapped.positions.length / 3)));
+    });
+  }
+  for (const { mesh, name, center, unwrapped } of prepared) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(unwrapped.positions, 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(unwrapped.normals, 3));
     geometry.setAttribute('uv', new THREE.BufferAttribute(unwrapped.uvs, 2));
+    const values = confidence.get(name);
+    // glTF custom vertex attributes start with an underscore: three writes the attribute name upper-cased (_CONFIDENCE).
+    if (values) geometry.setAttribute('_confidence', new THREE.BufferAttribute(values, 1));
     geometry.setIndex(new THREE.BufferAttribute(unwrapped.indices, 1));
     const bakeMaterial = head.bakeMaterial(mesh.material as THREE.ShaderMaterial);
     let baked: ReturnType<typeof bakeTexture>;
@@ -407,7 +487,10 @@ export async function exportSceneFiles(params: SceneExportParams): Promise<Recor
     notes: 'Skin UVs: spherical around the node bbox centre, u in [0, 1.5] with REPEAT wrapping (seam triangles use u + 1), v top-down. '
       + 'groom.bin: 15 control points per curve, uniform Catmull-Rom (tension .5, reflected end points) as in the web shader; '
       + 'root UV = spherical UV of the head node; seed = strand index. geometry.glb embeds 1024 px previews of the textures. '
-      + `Bake: ${stats.join('; ')}.`,
+      + `Bake: ${stats.join('; ')}.`
+      + (head.v2 ? v2Notes(head.v2) : ''),
+    metersPerUnit: head.v2?.metersPerUnit?.metersPerUnit, photoCameras: head.v2?.photoCameras,
+    confidenceNodes: confidence.size ? [...confidence.keys()] : undefined,
     files: entries, nodes, hairColorLinear: [color.r, color.g, color.b].map(value => Math.max(0, Math.min(1, value))) as [number, number, number],
     curveCount: curves.counts.length, pointCount: curves.radii.length, detail: params.detail,
     cameras: params.cameras, near: params.near, far: params.far,

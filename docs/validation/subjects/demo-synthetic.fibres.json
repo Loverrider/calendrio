@@ -12,7 +12,7 @@
       "torch_deterministic_algorithms": true
     },
     "git": {
-      "commit": "001a91eb7354dda2a2303dd89ff341d86cbbd160"
+      "commit": "f086759f5a9db0259c89bef40375b811665faaeb"
     },
     "landmark_max_yaw_deg": 50.0,
     "metric_config": {
@@ -68,24 +68,24 @@
         },
         "matrix_2x3": [
           [
-            0.725775,
-            -0.001216,
-            42.397843
+            0.728622,
+            -0.000125,
+            41.81026
           ],
           [
-            0.001216,
-            0.725775,
-            6.861655
+            0.000125,
+            0.728622,
+            6.32348
           ]
         ],
         "method": "landmarks-umeyama",
         "n_points": 9,
-        "rms_residual_px": 1.465696,
+        "rms_residual_px": 1.270394,
         "similarity": {
-          "rotation_deg": 0.095994,
-          "scale": 0.725776,
-          "tx": 42.397843,
-          "ty": 6.861655
+          "rotation_deg": 0.009834,
+          "scale": 0.728622,
+          "tx": 41.81026,
+          "ty": 6.32348
         }
       },
       "group": "construction",
@@ -105,61 +105,61 @@
       "regions": {
         "face_skin": {
           "area_px": 113063,
-          "boundary_f": 0.50595,
+          "boundary_f": 0.569308,
           "comparable": true,
-          "delta_e2000_mean": 10.265015,
-          "delta_e2000_p95": 40.107347,
-          "iou": 0.7893,
-          "lpips": 0.238424,
+          "delta_e2000_mean": 7.769679,
+          "delta_e2000_p95": 37.264238,
+          "iou": 0.829571,
+          "lpips": 0.194409,
           "metric_pixels": 113063,
-          "ssim": 0.601801
+          "ssim": 0.712351
         },
         "hair": {
           "area_px": 34407,
-          "boundary_f": 0.363207,
+          "boundary_f": 0.422045,
           "comparable": false,
-          "delta_e2000_mean": 9.40687,
-          "delta_e2000_p95": 19.148143,
-          "iou": 0.474472,
-          "lpips": 0.193978,
+          "delta_e2000_mean": 11.160461,
+          "delta_e2000_p95": 21.226782,
+          "iou": 0.526079,
+          "lpips": 0.189729,
           "metric_pixels": 34407,
           "orientation_coverage_pct": 0.0,
           "orientation_err_deg": null,
           "orientation_err_median_deg": null,
           "orientation_err_p95_deg": null,
           "reason": "render shows the target haircut, not the current hair",
-          "ssim": 0.329121
+          "ssim": 0.2843
         },
         "hairline": {
           "area_px": 8602,
           "comparable": false,
-          "delta_e2000_mean": 17.337353,
-          "delta_e2000_p95": 36.791375,
-          "lpips": 0.081068,
+          "delta_e2000_mean": 15.565479,
+          "delta_e2000_p95": 32.857806,
+          "lpips": 0.07753,
           "metric_pixels": 8602,
           "reason": "render shows the target haircut, not the current hair",
-          "ssim": 0.270123
+          "ssim": 0.215005
         },
         "head": {
           "area_px": 147470,
-          "boundary_f": 0.410849,
+          "boundary_f": 0.616621,
           "comparable": false,
-          "delta_e2000_mean": 10.064797,
-          "delta_e2000_p95": 38.222453,
-          "iou": 0.849052,
-          "lpips": 0.29064,
+          "delta_e2000_mean": 8.560801,
+          "delta_e2000_p95": 34.526534,
+          "iou": 0.895444,
+          "lpips": 0.257495,
           "metric_pixels": 147470,
           "reason": "render shows the target haircut, not the current hair",
-          "ssim": 0.538181
+          "ssim": 0.612481
         },
         "landmarks": {
           "comparable": true,
           "error_measured_after_landmark_alignment": true,
           "inter_ocular_px": 183.659594,
-          "landmark_err_iod": 0.013107,
-          "landmark_err_iod_stable": 0.00743,
-          "landmark_err_px": 2.407295,
-          "landmark_err_px_stable": 1.364517,
+          "landmark_err_iod": 0.013497,
+          "landmark_err_iod_stable": 0.005847,
+          "landmark_err_px": 2.478805,
+          "landmark_err_px_stable": 1.073911,
           "n_landmarks": 468
         }
       },
@@ -178,7 +178,7 @@
     },
     {
       "alignment": {
-        "head_mask_iou_after": 0.89087,
+        "head_mask_iou_after": 0.909408,
         "landmarks_allowed_for_view": false,
         "landmarks_found": {
           "candidate": false,
@@ -186,22 +186,22 @@
         },
         "matrix_2x3": [
           [
-            0.813057,
-            0.018297,
-            32.926624
+            0.826455,
+            -0.014464,
+            50.161207
           ],
           [
-            -0.018297,
-            0.813057,
-            -38.364163
+            0.014464,
+            0.826455,
+            -47.350955
           ]
         ],
         "method": "head-mask-moments-iou",
         "similarity": {
-          "rotation_deg": -1.289155,
-          "scale": 0.813263,
-          "tx": 32.926624,
-          "ty": -38.364163
+          "rotation_deg": 1.002676,
+          "scale": 0.826582,
+          "tx": 50.161207,
+          "ty": -47.350955
         }
       },
       "group": "construction",
@@ -221,52 +221,52 @@
       "regions": {
         "face_skin": {
           "area_px": 82292,
-          "boundary_f": 0.584732,
+          "boundary_f": 0.601664,
           "comparable": true,
-          "delta_e2000_mean": 11.780261,
-          "delta_e2000_p95": 34.442988,
-          "iou": 0.680368,
-          "lpips": 0.288836,
-          "metric_pixels": 82097,
-          "ssim": 0.514983
+          "delta_e2000_mean": 12.44332,
+          "delta_e2000_p95": 34.779154,
+          "iou": 0.719906,
+          "lpips": 0.296034,
+          "metric_pixels": 82143,
+          "ssim": 0.508302
         },
         "hair": {
           "area_px": 84424,
-          "boundary_f": 0.351574,
+          "boundary_f": 0.429771,
           "comparable": false,
-          "delta_e2000_mean": 9.343226,
-          "delta_e2000_p95": 17.245298,
-          "iou": 0.683495,
-          "lpips": 0.333164,
+          "delta_e2000_mean": 9.176854,
+          "delta_e2000_p95": 16.942841,
+          "iou": 0.71322,
+          "lpips": 0.324786,
           "metric_pixels": 84424,
-          "orientation_coverage_pct": 2.419151,
-          "orientation_err_deg": 28.956859,
-          "orientation_err_median_deg": 24.65572,
-          "orientation_err_p95_deg": 68.408211,
+          "orientation_coverage_pct": 1.713344,
+          "orientation_err_deg": 27.504269,
+          "orientation_err_median_deg": 23.168964,
+          "orientation_err_p95_deg": 65.115372,
           "reason": "render shows the target haircut, not the current hair",
-          "ssim": 0.284096
+          "ssim": 0.280854
         },
         "hairline": {
           "area_px": 6669,
           "comparable": false,
-          "delta_e2000_mean": 18.182696,
-          "delta_e2000_p95": 37.747946,
-          "lpips": 0.071712,
+          "delta_e2000_mean": 19.771849,
+          "delta_e2000_p95": 39.655231,
+          "lpips": 0.075217,
           "metric_pixels": 6669,
           "reason": "render shows the target haircut, not the current hair",
-          "ssim": 0.216753
+          "ssim": 0.186689
         },
         "head": {
           "area_px": 166716,
-          "boundary_f": 0.605372,
+          "boundary_f": 0.709425,
           "comparable": false,
-          "delta_e2000_mean": 10.544715,
-          "delta_e2000_p95": 30.087888,
-          "iou": 0.887524,
-          "lpips": 0.432826,
-          "metric_pixels": 166521,
+          "delta_e2000_mean": 10.787721,
+          "delta_e2000_p95": 31.00814,
+          "iou": 0.904537,
+          "lpips": 0.423131,
+          "metric_pixels": 166567,
           "reason": "render shows the target haircut, not the current hair",
-          "ssim": 0.397926
+          "ssim": 0.393021
         },
         "landmarks": {
           "comparable": true
@@ -287,7 +287,7 @@
     },
     {
       "alignment": {
-        "head_mask_iou_after": 0.859112,
+        "head_mask_iou_after": 0.883824,
         "landmarks_allowed_for_view": false,
         "landmarks_found": {
           "candidate": false,
@@ -295,22 +295,22 @@
         },
         "matrix_2x3": [
           [
-            0.814202,
-            0.022396,
-            -31.678123
+            0.822585,
+            0.063878,
+            -60.115155
           ],
           [
-            -0.022396,
-            0.814202,
-            -38.593296
+            -0.063878,
+            0.822585,
+            -19.324802
           ]
         ],
         "method": "head-mask-moments-iou",
         "similarity": {
-          "rotation_deg": -1.575634,
-          "scale": 0.81451,
-          "tx": -31.678123,
-          "ty": -38.593296
+          "rotation_deg": -4.440423,
+          "scale": 0.825061,
+          "tx": -60.115155,
+          "ty": -19.324802
         }
       },
       "group": "construction",
@@ -330,52 +330,52 @@
       "regions": {
         "face_skin": {
           "area_px": 77380,
-          "boundary_f": 0.460298,
+          "boundary_f": 0.521804,
           "comparable": true,
-          "delta_e2000_mean": 11.876131,
-          "delta_e2000_p95": 30.611986,
-          "iou": 0.652194,
-          "lpips": 0.282673,
-          "metric_pixels": 77093,
-          "ssim": 0.514678
+          "delta_e2000_mean": 12.438744,
+          "delta_e2000_p95": 31.586985,
+          "iou": 0.699828,
+          "lpips": 0.288209,
+          "metric_pixels": 77123,
+          "ssim": 0.508247
         },
         "hair": {
           "area_px": 88781,
-          "boundary_f": 0.346106,
+          "boundary_f": 0.393097,
           "comparable": false,
-          "delta_e2000_mean": 11.405433,
-          "delta_e2000_p95": 20.308244,
-          "iou": 0.687297,
-          "lpips": 0.315403,
+          "delta_e2000_mean": 11.137442,
+          "delta_e2000_p95": 20.032826,
+          "iou": 0.719134,
+          "lpips": 0.311055,
           "metric_pixels": 88781,
-          "orientation_coverage_pct": 3.396017,
-          "orientation_err_deg": 38.196257,
-          "orientation_err_median_deg": 35.109028,
-          "orientation_err_p95_deg": 84.661438,
+          "orientation_coverage_pct": 1.811293,
+          "orientation_err_deg": 35.001473,
+          "orientation_err_median_deg": 21.196863,
+          "orientation_err_p95_deg": 85.602318,
           "reason": "render shows the target haircut, not the current hair",
-          "ssim": 0.260747
+          "ssim": 0.26344
         },
         "hairline": {
           "area_px": 6549,
           "comparable": false,
-          "delta_e2000_mean": 16.707832,
-          "delta_e2000_p95": 31.833347,
-          "lpips": 0.078259,
+          "delta_e2000_mean": 16.826923,
+          "delta_e2000_p95": 32.072434,
+          "lpips": 0.082103,
           "metric_pixels": 6549,
           "reason": "render shows the target haircut, not the current hair",
-          "ssim": 0.22116
+          "ssim": 0.206517
         },
         "head": {
           "area_px": 166161,
-          "boundary_f": 0.472027,
+          "boundary_f": 0.599319,
           "comparable": false,
-          "delta_e2000_mean": 11.624198,
-          "delta_e2000_p95": 26.302729,
-          "iou": 0.854618,
-          "lpips": 0.395971,
-          "metric_pixels": 165874,
+          "delta_e2000_mean": 11.742372,
+          "delta_e2000_p95": 27.509202,
+          "iou": 0.88053,
+          "lpips": 0.395851,
+          "metric_pixels": 165904,
           "reason": "render shows the target haircut, not the current hair",
-          "ssim": 0.378766
+          "ssim": 0.377242
         },
         "landmarks": {
           "comparable": true

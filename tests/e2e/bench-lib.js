@@ -50,9 +50,12 @@ function gitCommit() {
 }
 
 // Launches Chrome, blocks every external origin and opens the app with the benchmark hook.
-async function openSession() {
+// geometry: 'v2' (default, perspective multi-view fit) or 'v1' (original head fit, ?geometry=v1).
+async function openSession(geometry = 'v2') {
+  assert.ok(['v1', 'v2'].includes(geometry), '--geometry deve essere v1 o v2');
   const url = new URL(process.env.PARTED_TEST_URL || 'http://127.0.0.1:4173/');
   url.searchParams.set('bench', '1');
+  if (geometry === 'v1') url.searchParams.set('geometry', 'v1');
   const software = process.env.PARTED_SOFTWARE === '1';
   const browser = await chromium.launch({
     channel: process.env.PARTED_CHROME || 'chrome',

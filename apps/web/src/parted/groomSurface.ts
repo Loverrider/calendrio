@@ -32,9 +32,18 @@ export function groomSurface(head: ReturnType<typeof buildHead>): GroomSurface {
         const radius = hits.reduce((furthest, hit) => Math.max(furthest, hit.distance / step), 0);
         radii[row * (across + 1) + column] = radius || 1;
         if (Math.abs(u) > .90 || v < .47 || v > 1.26 || Number.isFinite(measured[column])) continue;
-        sample.copy(center).addScaledVector(direction, radius || 1).setZ(1);
-        const ix = Math.floor(projectX.dot(sample) * scan.width);
-        const iy = Math.floor((1 - projectY.dot(sample)) * scan.height);
+        sample.copy(center).addScaledVector(direction, radius || 1);
+        let ix: number, iy: number;
+        if (frontView.project) {
+          // v2: the perspective camera of the front photo.
+          const [u, v] = frontView.project(sample);
+          ix = Math.floor(u * scan.width);
+          iy = Math.floor(v * scan.height);
+        } else {
+          sample.setZ(1);
+          ix = Math.floor(projectX.dot(sample) * scan.width);
+          iy = Math.floor((1 - projectY.dot(sample)) * scan.height);
+        }
         if (ix < 0 || ix >= scan.width || iy < 0 || iy >= scan.height) continue;
         const label = scan.mask[iy * scan.width + ix];
         if (label === 1) sawHair = true;

@@ -73,11 +73,17 @@ export function distanceTransform(feature: Uint8Array, width: number, height: nu
   return result;
 }
 
-export type SignedDistanceField = { data: Float32Array; width: number; height: number };
+export type SignedDistanceField = {
+  data: Float32Array; width: number; height: number;
+  // 1 where the nearest silhouette boundary pixel touches skin (a skin-vs-background edge), 0 where it touches hair.
+  // Absent: every boundary is treated as skin (two-sided residual).
+  skin?: Uint8Array;
+};
 
 // Signed distance to the mask boundary: positive inside the mask, negative outside, zero on the pixel edge
 // between a foreground and a background pixel (so the value is +-0.5 on the pixels next to the boundary).
-export function signedDistanceField(mask: ArrayLike<number>, width: number, height: number, isForeground: (value: number) => boolean = value => value > 0): SignedDistanceField {
+export function signedDistanceField(mask: ArrayLike<number>, width: number, height: number, isForeground: (value: number) => boolean = value => value > 0,
+  isSkin?: (value: number) => boolean): SignedDistanceField {
   const foreground = new Uint8Array(width * height), background = new Uint8Array(width * height);
   for (let i = 0; i < foreground.length; i++) {
     if (isForeground(mask[i])) foreground[i] = 1; else background[i] = 1;
@@ -86,7 +92,23 @@ export function signedDistanceField(mask: ArrayLike<number>, width: number, heig
   const toForeground = distanceTransform(foreground, width, height);
   const data = new Float32Array(width * height);
   for (let i = 0; i < data.length; i++) data[i] = foreground[i] ? toBackground[i] - .5 : -(toForeground[i] - .5);
-  return { data, width, height };
+  if (!isSkin) return { data, width, height };
+  // Classify the boundary: a foreground pixel with a background 4-neighbour is a boundary pixel, skin or hair by its label.
+  const skinEdge = new Uint8Array(width * height), hairEdge = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!foreground[i]) continue;
+      // Image borders are not silhouette edges.
+      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) continue;
+      if (foreground[i - 1] && foreground[i + 1] && foreground[i - width] && foreground[i + width]) continue;
+      (isSkin(mask[i]) ? skinEdge : hairEdge)[i] = 1;
+    }
+  }
+  const toSkin = distanceTransform(skinEdge, width, height), toHair = distanceTransform(hairEdge, width, height);
+  const skin = new Uint8Array(width * height);
+  for (let i = 0; i < skin.length; i++) skin[i] = toSkin[i] <= toHair[i] ? 1 : 0;
+  return { data, width, height, skin };
 }
 
 // Bilinear sample at pixel coordinates (u, v) of the field's own grid (pixel centres at +0.5), clamped at the border.
@@ -99,6 +121,17 @@ export function sampleField(field: SignedDistanceField, u: number, v: number): n
   const top = data[y0 * width + x0] * (1 - fx) + data[y0 * width + x1] * fx;
   const bottom = data[y1 * width + x0] * (1 - fx) + data[y1 * width + x1] * fx;
   return top * (1 - fy) + bottom * fy;
+}
+
+// Silhouette residual in the field's own pixels. The skull contour is never attracted to the observed silhouette: it is only
+// penalised when it leaves it (d < 0). The silhouette is an upper bound of the skull, not a target: the hair volume lies outside
+// the skull, and so do the facial surface (nose, lips, chin) and the neck, which show up as skin-against-background edges
+// centimetres away from any skull boundary. A two-sided residual on those edges rewards turning the head (mostly in pitch)
+// and the true pose stops being a minimum of the fit. A field without skin flags (plain masks) keeps the two-sided signed
+// distance, for callers whose mask is the silhouette of the modelled surface itself.
+export function silhouetteResidual(field: SignedDistanceField, u: number, v: number): number {
+  const d = sampleField(field, u, v);
+  return field.skin ? Math.min(d, 0) : d;
 }
 
 // ---------- skull ----------
@@ -218,6 +251,11 @@ export type FitView = {
   // Signed distance of the photo mask (positive inside). May have a lower resolution than the photo.
   sdf?: SignedDistanceField;
   initialPose?: Pose;
+  // Landmarks that must lie on the silhouette boundary of this view (the nose and chin line of a profile photo):
+  // two-sided signed-distance residual, needs `sdf`.
+  silhouetteLandmarks?: readonly number[];
+  // Pixel position of the nose tip (landmark 1): centres the nominal initial pose of a view without landmarks.
+  noseAnchor?: Vec2;
 };
 
 export type FitOptions = {
@@ -236,6 +274,11 @@ export type FitOptions = {
   ridgeSigma?: number;
   // 1-sigma (degrees) of the soft prior on how far a view with landmarks may turn from its initial estimate (default 20; 8 for silhouette-only views).
   rotationPriorSigmaDeg?: number;
+  // Same for the yaw of a view without landmarks (default 8).
+  silhouetteRotationPriorSigmaDeg?: number;
+  // 1-sigma (degrees) for the pitch and roll of a view without landmarks (default 2.5): a profile photo is taken level,
+  // while its yaw is only nominal (measured: ground-truth yaw is 2-7 degrees off nominal, ground-truth pitch 0-3).
+  silhouettePitchRollPriorSigmaDeg?: number;
   maxIterations?: number;
 };
 
@@ -342,6 +385,15 @@ export function fitHead(options: FitOptions): FitResult {
     const distance = referenceDistance * view.intrinsics.fx / referenceFocal;
     const nominal = poseFromYawPitch(view.yawDeg, view.pitchDeg ?? 0, distance, centroid);
     initialPoses[i] = nominal;
+    if (view.noseAnchor && countOf(view) < 12) {
+      // Shift the nominal pose sideways so that the nose tip projects on the anchor.
+      const nose = base[1];
+      const rotated = mulVec(nominal.R, nose);
+      const z = rotated[2] + nominal.t[2];
+      const t: Vec3 = [(view.noseAnchor[0] - view.intrinsics.cx) / view.intrinsics.fx * z - rotated[0],
+        (view.noseAnchor[1] - view.intrinsics.cy) / view.intrinsics.fy * z - rotated[1], nominal.t[2]];
+      initialPoses[i] = { R: nominal.R, t };
+    }
     if (countOf(view) >= 12) {
       const solved = solvePnP(base, Array.from({ length: N }, (_, k) => landmarkAt(view, k) ?? [NaN, NaN] as Vec2), {
         intrinsics: view.intrinsics, weights: weightsOf(view), initial: nominal,
@@ -350,8 +402,17 @@ export function fitHead(options: FitOptions): FitResult {
     }
   });
   const R0: Mat3[] = initialPoses.map(p => p.R);
-  // A view with landmarks is free to turn (prior 20 degrees); a silhouette-only view stays near its nominal yaw (8 degrees).
-  const rotationSigmas = views.map(view => (countOf(view) >= 12 ? options.rotationPriorSigmaDeg ?? 20 : Math.min(8, options.rotationPriorSigmaDeg ?? 20)) * Math.PI / 180);
+  // A view with landmarks is free to turn (prior 20 degrees); a silhouette-only view stays near its nominal pose: 8 degrees of
+  // yaw and 2.5 of pitch and roll. The rotation increment is applied in the camera frame (R = exp(omega) R0, camera x right, y down,
+  // z forward), so omega_x is the pitch of the view, omega_y its yaw and omega_z its roll (checked empirically in
+  // fitHead.test.ts 'rotation increment axes': a 5 degree omega_y changes the bench yaw by about 5 degrees and not the pitch, omega_x
+  // changes the pitch only, omega_z the roll only).
+  const rotationSigmas = views.map(view => {
+    const deg = Math.PI / 180;
+    if (countOf(view) >= 12) { const sigma = (options.rotationPriorSigmaDeg ?? 20) * deg; return [sigma, sigma, sigma]; }
+    const pitchRoll = (options.silhouettePitchRollPriorSigmaDeg ?? 2.5) * deg;
+    return [pitchRoll, (options.silhouetteRotationPriorSigmaDeg ?? 8) * deg, pitchRoll];
+  });
 
   // Skull.
   const skull0 = options.initialSkull ?? initialSkull(base);
@@ -360,7 +421,7 @@ export function fitHead(options: FitOptions): FitResult {
   const n = shapeOffset + 3 * M;
 
   // Per-view landmark data.
-  type ViewData = { index: number[]; obs: number[]; scale: number[]; sdf?: SignedDistanceField; sdfScale: number };
+  type ViewData = { index: number[]; obs: number[]; scale: number[]; sdf?: SignedDistanceField; sdfScale: number; anchors: number[] };
   const data: ViewData[] = views.map(view => {
     const index: number[] = [], obs: number[] = [], scale: number[] = [];
     for (let i = 0; i < N; i++) {
@@ -369,20 +430,22 @@ export function fitHead(options: FitOptions): FitResult {
       const p = landmarkAt(view, i)!;
       index.push(i); obs.push(p[0], p[1]); scale.push(Math.sqrt(w) / landmarkSigma);
     }
-    return { index, obs, scale, sdf: view.sdf, sdfScale: view.sdf ? view.sdf.width / view.width : 1 };
+    return { index, obs, scale, sdf: view.sdf, sdfScale: view.sdf ? view.sdf.width / view.width : 1, anchors: view.sdf ? [...(view.silhouetteLandmarks ?? [])] : [] };
   });
   const gates: Uint8Array[] = views.map(() => new Uint8Array(sampleCount));
 
   // Residual layout.
   const rowsLandmarks = data.map(d => d.index.length * 2);
   const rowsSilhouette = data.map(d => d.sdf ? sampleCount : 0);
-  const total = rowsLandmarks.reduce((s, v) => s + v, 0) + rowsSilhouette.reduce((s, v) => s + v, 0) + 3 * M + 3 * N + 6 + 3 * M + V + 3 * V + 5;
+  const rowsAnchors = data.map(d => d.anchors.length);
+  const total = rowsLandmarks.reduce((s, v) => s + v, 0) + rowsSilhouette.reduce((s, v) => s + v, 0) + rowsAnchors.reduce((s, v) => s + v, 0) + 3 * M + 3 * N + 6 + 3 * M + V + 3 * V + 5;
   const huber = new Float64Array(total);
   {
     let p = 0;
     for (let v = 0; v < V; v++) {
       huber.fill(2.5, p, p + rowsLandmarks[v]); p += rowsLandmarks[v];
       huber.fill(2, p, p + rowsSilhouette[v]); p += rowsSilhouette[v];
+      huber.fill(2, p, p + rowsAnchors[v]); p += rowsAnchors[v];
     }
   }
   const focal0 = priorIntr.map(intr => Math.log(intr.fx));
@@ -433,6 +496,10 @@ export function fitHead(options: FitOptions): FitResult {
         for (let k = 0; k < sampleCount; k++) {
           if (!contour || !gates[v][k]) { out[p++] = 0; continue; }
           const [u, w] = project(intr, pose, contour[k]);
+          out[p++] = Number.isFinite(u) && Number.isFinite(w) ? silhouetteResidual(d.sdf, u * d.sdfScale, w * d.sdfScale) / d.sdfScale / silhouetteSigma : 0;
+        }
+        for (const index of d.anchors) {
+          const [u, w] = project(intr, pose, shape[index]);
           out[p++] = Number.isFinite(u) && Number.isFinite(w) ? sampleField(d.sdf, u * d.sdfScale, w * d.sdfScale) / d.sdfScale / silhouetteSigma : 0;
         }
       }
@@ -470,7 +537,7 @@ export function fitHead(options: FitOptions): FitResult {
     for (let v = 0; v < V; v++) out[p++] = (x[PER_VIEW * v + 6] - focal0[v]) / Math.max(1e-3, priorIntr[v].sigmaRel);
     // Weak prior on the rotation increment of each view: a view with only a silhouette cannot turn freely
     // (the skull contour is nearly symmetric about the vertical axis).
-    for (let v = 0; v < V; v++) for (let c = 0; c < 3; c++) out[p++] = x[PER_VIEW * v + c] / rotationSigmas[v];
+    for (let v = 0; v < V; v++) for (let c = 0; c < 3; c++) out[p++] = x[PER_VIEW * v + c] / rotationSigmas[v][c];
     const s0 = [skull0.cy, skull0.cz, skull0.a, skull0.b, skull0.c];
     const sigma = [.1 * faceH, .1 * faceH, .3 * skull0.a, .3 * skull0.b, .3 * skull0.c];
     for (let k = 0; k < 5; k++) out[p++] = (x[skullOffset + k] - s0[k]) / sigma[k];
@@ -543,7 +610,7 @@ export function fitHead(options: FitOptions): FitResult {
       for (let k = 0; k < sampleCount && contour; k++) {
         if (!gates[v][k]) continue;
         const [u, w] = project(finalIntrinsics[v], poses[v], contour[k]);
-        const value = sampleField(d.sdf, u * d.sdfScale, w * d.sdfScale) / d.sdfScale;
+        const value = silhouetteResidual(d.sdf, u * d.sdfScale, w * d.sdfScale) / d.sdfScale;
         silSum += value * value; silCount++;
       }
     }

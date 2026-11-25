@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { analyze, clamp, mix, rowAt } from './vision';
 import type { Profile, Scan } from './vision';
+import { project as projectPoint, type Vec3 as Point3 } from './geometry/camera';
+import type { GeometryV2 } from './geometry/fitScan';
+import { crownTopRayY, profileSilhouetteEdgeZ } from './geometry/silhouette';
 
 type Inputs = Awaited<ReturnType<typeof analyze>>;
 const rim = [356, 389, 251, 284, 332, 297, 338, 10, 109, 67, 103, 54, 21, 162, 127, 234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397, 288, 361, 323, 454];
@@ -42,6 +45,11 @@ function frontFit(scan: Scan, canonical: number[][]) {
   const projectX = new THREE.Vector3(cos * unit / width, sin * unit / width, xCenter);
   const projectY = new THREE.Vector3(-sin * unit / height, cos * unit / height, 1 - chin.y);
   return { vertices, top, projectX, projectY };
+}
+
+// Landmarks of the v1 front fit in the v1 scene frame: the placement target of the v2 geometry (never its shape).
+export function referenceLandmarks(front: Scan, canonical: number[][]): Point3[] {
+  return frontFit(front, canonical).vertices.map(v => [v.x, v.y, v.z] as Point3);
 }
 
 function profileFit(profile: Profile, nose: THREE.Vector3, top: number) {
@@ -208,7 +216,12 @@ function photoTexture(scan: Scan) {
   };
 }
 
-function skinMaterial(fit: ReturnType<typeof frontFit>, sides: ReturnType<typeof profileFit>[], textures: ReturnType<typeof photoTexture>[], scalp: Scalp, earZ: number, earLayer = false) {
+type Projection = { projectX: THREE.Vector3; projectY: THREE.Vector3 };
+// v2: per photo, the matrix that maps a scene point to (u_tex w, v_tex w, w, 1), with the 3x4 camera P = K [R | t] in pixels.
+export type PhotoMatrices = [THREE.Matrix4, THREE.Matrix4, THREE.Matrix4];
+
+function skinMaterial(fit: Projection & { vertices: THREE.Vector3[] }, sides: Projection[], textures: ReturnType<typeof photoTexture>[], scalp: Scalp, earZ: number, earLayer = false,
+  matrices?: PhotoMatrices) {
   const [front, right, left] = textures;
   const balance = (side: THREE.Color) => new THREE.Vector3(
     clamp(front.tone.r / Math.max(.001, side.r), .65, 1.6),
@@ -229,9 +242,11 @@ function skinMaterial(fit: ReturnType<typeof frontFit>, sides: ReturnType<typeof
       scalpShadow: { value: null },
       scalpShadowMatrix: { value: new THREE.Matrix4() },
       scalpShadowEnabled: { value: 0 },
+      frontP: { value: matrices?.[0] ?? new THREE.Matrix4() }, rightP: { value: matrices?.[1] ?? new THREE.Matrix4() }, leftP: { value: matrices?.[2] ?? new THREE.Matrix4() },
       browY: { value: (fit.vertices[105].y + fit.vertices[334].y) / 2 },
       earZ: { value: earZ }, earLayer: { value: Number(earLayer) },
     },
+    ...(matrices ? { defines: { PARTED_PROJECTIVE: '' } } : {}),
     vertexShader: /* glsl */ `
       #ifdef PARTED_BAKE
       uniform float partedShift;
@@ -252,6 +267,7 @@ function skinMaterial(fit: ReturnType<typeof frontFit>, sides: ReturnType<typeof
     fragmentShader: /* glsl */ `
       uniform sampler2D frontMap, rightMap, leftMap;
       uniform vec3 frontX, frontY, rightX, rightY, leftX, leftY;
+      uniform mat4 frontP, rightP, leftP;
       uniform vec3 tone, rightBalance, leftBalance;
       uniform vec3 scalpCenter, scalpRadii, hairTone;
       uniform float browY, earZ, earLayer, legacyTaper;
@@ -268,11 +284,28 @@ function skinMaterial(fit: ReturnType<typeof frontFit>, sides: ReturnType<typeof
         return color;
       }
 
+      #ifdef PARTED_PROJECTIVE
+      // Perspective photo: P maps the scene point to (u w, v w, w); points behind the camera see nothing.
+      vec4 photoP(sampler2D map, mat4 P, vec3 world) {
+        vec4 h = P * vec4(world, 1.0);
+        vec2 uv = h.xy / max(h.z, 1e-6);
+        vec4 color = texture2D(map, uv);
+        color.a *= step(1e-6, h.z) * smoothstep(0.0, .012, min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)));
+        return color;
+      }
+      #endif
+
       void main() {
         vec3 n = normalize(direction);
+        #ifdef PARTED_PROJECTIVE
+        vec4 f = photoP(frontMap, frontP, surface);
+        vec4 r = photoP(rightMap, rightP, surface);
+        vec4 l = photoP(leftMap, leftP, surface);
+        #else
         vec4 f = photo(frontMap, frontX, frontY, vec3(surface.xy, 1.0));
         vec4 r = photo(rightMap, rightX, rightY, vec3(surface.zy, 1.0));
         vec4 l = photo(leftMap, leftX, leftY, vec3(surface.zy, 1.0));
+        #endif
         float central = 1.0 - smoothstep(.55, .93, abs(surface.x) / scalpRadii.x);
         float frontFacing = smoothstep(-.14, .68, n.z);
         float wf = f.a * max(frontFacing, central * smoothstep(.0, .19, surface.z)) * 1.65
@@ -370,30 +403,122 @@ function attachments(material: THREE.Material, earMaterial: THREE.Material, scal
   return group;
 }
 
-export function buildHead({ front, right, left, topology }: Inputs) {
-  const fit = frontFit(front, topology.vertices);
-  const nose = fit.vertices[1].clone();
-  const sides = [profileFit(right, nose, fit.top), profileFit(left, nose, fit.top)];
-  const { vertices } = fit;
-  const faceWidth = Math.abs(vertices[454].x - vertices[234].x) / 2;
-  const rearAt = (y: number) => {
-    const values = sides.map(side => side.edge(y, false)).filter((z): z is number => z !== undefined);
-    const ellipse = -.27 - .39 * Math.sqrt(Math.max(0, 1 - ((y - .63) / .77) ** 2));
-    return values.length ? mix(ellipse, clamp(values.reduce((sum, z) => sum + z, 0) / values.length, -.87, -.18), .76) : ellipse;
-  };
-  const forehead = vertices[10].z;
-  const back = rearAt(.70);
-  const scalp: Scalp = {
-    x: 0, y: .54, z: mix(back, forehead, .48),
-    rx: faceWidth * 1.045, ry: fit.top - .54, rz: (forehead - back) / 2 + .035,
-  };
-  faceDepths(vertices, sides);
+// v2: the 3x4 camera P = K [R | t] of a photo as the matrix of the shader (see PhotoMatrices).
+function photoMatrix(geometry: GeometryV2, index: number, width: number, height: number) {
+  const { R, t } = geometry.poses[index];
+  const { fx, fy, cx, cy } = geometry.intrinsics[index];
+  const row = (f: number, c: number, i: number): number[] => [f * R[i * 3] + c * R[6], f * R[i * 3 + 1] + c * R[7], f * R[i * 3 + 2] + c * R[8], f * t[i] + c * t[2]];
+  const p0 = row(fx, cx, 0), p1 = row(fy, cy, 1), p2 = [R[6], R[7], R[8], t[2]];
+  const m = new THREE.Matrix4();
+  m.set(
+    p0[0] / width, p0[1] / width, p0[2] / width, p0[3] / width,
+    p2[0] - p1[0] / height, p2[1] - p1[1] / height, p2[2] - p1[2] / height, p2[3] - p1[3] / height,
+    p2[0], p2[1], p2[2], p2[3],
+    0, 0, 0, 1,
+  );
+  return m;
+}
+
+export function buildHead({ front, right, left, topology }: Inputs, geometry?: GeometryV2) {
+  let vertices: THREE.Vector3[];
+  let scalp: Scalp;
+  let rearAt: (y: number) => number;
+  let earZ: number;
+  let throat: number;
+  let nose: THREE.Vector3;
+  let projection: Projection & { vertices: THREE.Vector3[] };
+  let sideProjections: Projection[];
+  let matrices: PhotoMatrices | undefined;
+  let photoProject: ((point: THREE.Vector3) => [number, number]) | undefined;
+  let faceWidth: number;
+  if (!geometry) {
+    const fit = frontFit(front, topology.vertices);
+    nose = fit.vertices[1].clone();
+    const sides = [profileFit(right, nose, fit.top), profileFit(left, nose, fit.top)];
+    ({ vertices } = fit);
+    faceWidth = Math.abs(vertices[454].x - vertices[234].x) / 2;
+    rearAt = (y: number) => {
+      const values = sides.map(side => side.edge(y, false)).filter((z): z is number => z !== undefined);
+      const ellipse = -.27 - .39 * Math.sqrt(Math.max(0, 1 - ((y - .63) / .77) ** 2));
+      return values.length ? mix(ellipse, clamp(values.reduce((sum, z) => sum + z, 0) / values.length, -.87, -.18), .76) : ellipse;
+    };
+    const forehead = vertices[10].z;
+    const back = rearAt(.70);
+    scalp = {
+      x: 0, y: .54, z: mix(back, forehead, .48),
+      rx: faceWidth * 1.045, ry: fit.top - .54, rz: (forehead - back) / 2 + .035,
+    };
+    faceDepths(vertices, sides);
+    earZ = mix(rearAt(.535), nose.z, .29);
+    const throatEdges = sides.map(side => side.edge(-.19, true)).filter((z): z is number => z !== undefined);
+    throat = throatEdges.length ? clamp(throatEdges.reduce((sum, z) => sum + z, 0) / throatEdges.length, -.02, .22) : .11;
+    projection = fit;
+    sideProjections = sides;
+  } else {
+    // v2: face from the fitted landmarks, rear/crown unprojected with the fitted perspective cameras, photos through P.
+    vertices = geometry.landmarks.map(p => new THREE.Vector3(p[0], p[1], p[2]));
+    nose = vertices[1].clone();
+    faceWidth = Math.abs(vertices[454].x - vertices[234].x) / 2;
+    const forehead = vertices[10].z;
+    const chinY = vertices[152].y;
+    const faceHeight = Math.max(.2, vertices[10].y - chinY);
+    const profiles = [right, left];
+    const edgeOf = (profile: Profile, i: number, y: number, frontSide: boolean, probeZ: number) =>
+      profileSilhouetteEdgeZ({
+        pose: geometry.poses[i + 1], intrinsics: geometry.intrinsics[i + 1],
+        width: profile.scan.canvas.width, height: profile.scan.canvas.height,
+        mask: profile.scan.mask, maskWidth: profile.scan.width, maskHeight: profile.scan.height,
+        rowAt: yNorm => rowAt(profile.scan, yNorm), direction: profile.direction, y, frontSide, probeZ,
+      });
+    rearAt = (y: number) => {
+      const t = (y - (chinY + .63 * faceHeight)) / (.77 * faceHeight);
+      const ellipse = -.27 - .39 * Math.sqrt(Math.max(0, 1 - t * t));
+      const values = profiles.map((profile, i) => {
+        const hit = edgeOf(profile, i, y, false, -.35);
+        return hit ? hit.z + (hit.hair ? .07 * faceHeight : 0) : undefined;
+      }).filter((z): z is number => z !== undefined);
+      return values.length ? mix(ellipse, clamp(values.reduce((sum, z) => sum + z, 0) / values.length, -.87, -.18), .76) : ellipse;
+    };
+    const back = rearAt(.70);
+    const crownZ = mix(back, forehead, .48);
+    const crownHit = crownTopRayY({
+      pose: geometry.poses[0], intrinsics: geometry.intrinsics[0],
+      width: front.canvas.width, height: front.canvas.height,
+      mask: front.mask, maskWidth: front.width, maskHeight: front.height,
+      topNorm: front.top, rowAt: yNorm => rowAt(front, yNorm), crownZ,
+    });
+    const fallbackTop = clamp(geometry.skull.cy + geometry.skull.b, 1.05, 1.55);
+    const top = crownHit
+      ? clamp(crownHit.y - (crownHit.hair ? .08 : .025) * faceHeight, chinY + 1.12 * faceHeight, chinY + 1.46 * faceHeight)
+      : fallbackTop;
+    scalp = {
+      x: 0, y: .54, z: crownZ,
+      rx: faceWidth * 1.045, ry: top - .54, rz: (forehead - back) / 2 + .035,
+    };
+    earZ = mix(rearAt(.535), nose.z, .29);
+    const throatEdges = profiles.map((profile, i) => edgeOf(profile, i, -.19, true, .1)?.z).filter((z): z is number => z !== undefined);
+    throat = throatEdges.length ? clamp(throatEdges.reduce((sum, z) => sum + z, 0) / throatEdges.length, -.02, .22) : .11;
+    const zero = new THREE.Vector3();
+    const [fw, fh] = [front.canvas.width, front.canvas.height];
+    // Affine approximation of the front camera (v1 convention), only for code that has no perspective version.
+    const at = (x: number, y: number) => projectPoint(geometry.intrinsics[0], geometry.poses[0], [x, y, nose.z]);
+    const o = at(0, 0), ex = at(1, 0), ey = at(0, 1);
+    projection = {
+      projectX: new THREE.Vector3((ex[0] - o[0]) / fw, (ey[0] - o[0]) / fw, o[0] / fw),
+      projectY: new THREE.Vector3(-(ex[1] - o[1]) / fh, -(ey[1] - o[1]) / fh, 1 - o[1] / fh),
+      vertices,
+    };
+    sideProjections = [{ projectX: zero, projectY: zero }, { projectX: zero, projectY: zero }];
+    const sizes = [front, right.scan, left.scan].map(scan => [scan.canvas.width, scan.canvas.height]);
+    matrices = sizes.map(([w, h], i) => photoMatrix(geometry, i, w, h)) as PhotoMatrices;
+    photoProject = point => {
+      const [u, v] = projectPoint(geometry.intrinsics[0], geometry.poses[0], [point.x, point.y, point.z]);
+      return [u / fw, v / fh];
+    };
+  }
   const textures = [front, right.scan, left.scan].map(photoTexture);
-  const earZ = mix(rearAt(.535), nose.z, .29);
-  const throatEdges = sides.map(side => side.edge(-.19, true)).filter((z): z is number => z !== undefined);
-  const throat = throatEdges.length ? clamp(throatEdges.reduce((sum, z) => sum + z, 0) / throatEdges.length, -.02, .22) : .11;
-  const material = skinMaterial(fit, sides, textures, scalp, earZ);
-  const earMaterial = skinMaterial(fit, sides, textures, scalp, earZ, true);
+  const material = skinMaterial(projection, sideProjections, textures, scalp, earZ, false, matrices);
+  const earMaterial = skinMaterial(projection, sideProjections, textures, scalp, earZ, true, matrices);
   const group = attachments(material, earMaterial, scalp, faceWidth, earZ, throat);
   const skull = new THREE.Mesh(completeHead(vertices, topology.indices, scalp, rearAt, throat), material);
   skull.name = 'head';
@@ -401,16 +526,35 @@ export function buildHead({ front, right, left, topology }: Inputs) {
   const palettes = textures.filter(texture => texture.hairSamples > 35).map(texture => texture.hair);
   const fibreColor = palettes.reduce((sum, color) => sum.add(color), new THREE.Color(0, 0, 0))
     .multiplyScalar(1 / Math.max(1, palettes.length));
+  const scans = [front, right.scan, left.scan];
+  const roles = ['front', 'right', 'left'] as const;
   return {
     group, scalp, skull, hairColor: textures[0].hair, skinColor: textures[0].tone,
     fibreColor: palettes.length ? fibreColor : textures[0].hair,
-    frontView: { scan: front, projectX: fit.projectX, projectY: fit.projectY },
+    frontView: { scan: front, projectX: projection.projectX, projectY: projection.projectY, project: photoProject },
+    // Geometry v2 only (undefined for v1): what the scene export needs to describe the fit.
+    v2: geometry ? {
+      metersPerUnit: geometry.scale,
+      similarity: geometry.similarity,
+      report: geometry.fit,
+      photoCameras: roles.map((role, i) => {
+        const scan = scans[i];
+        return {
+          role, pose: geometry.poses[i], intrinsics: geometry.intrinsics[i], width: scan.canvas.width, height: scan.canvas.height,
+          mask: (u: number, v: number) => {
+            const x = Math.floor(u / scan.canvas.width * scan.width), y = Math.floor(v / scan.canvas.height * scan.height);
+            const label = scan.mask[clamp(y, 0, scan.height - 1) * scan.width + clamp(x, 0, scan.width - 1)];
+            return label >= 1 && label <= 3;
+          },
+        };
+      }),
+    } : undefined,
     // Scene export only: the skin meshes (node names are the mesh names) and a UV-space bake variant of their material.
     skinMeshes: () => group.children.filter((child): child is THREE.Mesh => child instanceof THREE.Mesh),
     bakeMaterial(source: THREE.ShaderMaterial) {
       return new THREE.ShaderMaterial({
         uniforms: { ...source.uniforms, partedShift: { value: 0 } },
-        defines: { PARTED_BAKE: '' },
+        defines: { ...source.defines, PARTED_BAKE: '' },
         vertexShader: source.vertexShader, fragmentShader: source.fragmentShader,
         side: THREE.DoubleSide, depthTest: false, depthWrite: false,
       });

@@ -1,6 +1,6 @@
 # Parted — report di validazione
 
-Generato: 2026-11-23 17:25 (UTC). I numeri non dipendono dalla data: rieseguire il benchmark sugli stessi input
+Generato: 2026-11-25 00:41 (UTC). I numeri non dipendono dalla data: rieseguire il benchmark sugli stessi input
 produce JSON identici (`docs/validation/subjects/*.json`).
 
 ## Soggetti inclusi
@@ -19,16 +19,16 @@ produce JSON identici (`docs/validation/subjects/*.json`).
 
 | Regione | Metrica | media | mediana | p95 | peggiore | n |
 |---|---|---:|---:|---:|---:|---:|
-| pelle del viso | `boundary_f` | 0.517 | 0.506 | 0.5769 | 0.4603 | 3 |
-| pelle del viso | `delta_e2000_mean` | 11.31 | 11.78 | 11.87 | 11.88 | 3 |
-| pelle del viso | `delta_e2000_p95` | 35.05 | 34.44 | 39.54 | 40.11 | 3 |
-| pelle del viso | `iou` | 0.7073 | 0.6804 | 0.7784 | 0.6522 | 3 |
-| pelle del viso | `lpips` | 0.27 | 0.2827 | 0.2882 | 0.2888 | 3 |
-| pelle del viso | `ssim` | 0.5438 | 0.515 | 0.5931 | 0.5147 | 3 |
-| landmark del viso | `landmark_err_iod` | 0.01311 | 0.01311 | 0.01311 | 0.01311 | 1 |
-| landmark del viso | `landmark_err_iod_stable` | 0.00743 | 0.00743 | 0.00743 | 0.00743 | 1 |
-| landmark del viso | `landmark_err_px` | 2.407 | 2.407 | 2.407 | 2.407 | 1 |
-| landmark del viso | `landmark_err_px_stable` | 1.365 | 1.365 | 1.365 | 1.365 | 1 |
+| pelle del viso | `boundary_f` | 0.5643 | 0.5693 | 0.5984 | 0.5218 | 3 |
+| pelle del viso | `delta_e2000_mean` | 10.88 | 12.44 | 12.44 | 12.44 | 3 |
+| pelle del viso | `delta_e2000_p95` | 34.54 | 34.78 | 37.02 | 37.26 | 3 |
+| pelle del viso | `iou` | 0.7498 | 0.7199 | 0.8186 | 0.6998 | 3 |
+| pelle del viso | `lpips` | 0.2596 | 0.2882 | 0.2953 | 0.296 | 3 |
+| pelle del viso | `ssim` | 0.5763 | 0.5083 | 0.6919 | 0.5082 | 3 |
+| landmark del viso | `landmark_err_iod` | 0.0135 | 0.0135 | 0.0135 | 0.0135 | 1 |
+| landmark del viso | `landmark_err_iod_stable` | 0.005847 | 0.005847 | 0.005847 | 0.005847 | 1 |
+| landmark del viso | `landmark_err_px` | 2.479 | 2.479 | 2.479 | 2.479 | 1 |
+| landmark del viso | `landmark_err_px_stable` | 1.074 | 1.074 | 1.074 | 1.074 | 1 |
 
 _Nessuna vista di validazione: nessun rapporto con la soglia di rumore._
 
@@ -40,26 +40,26 @@ Queste righe sono escluse da medie e rapporti sopra; sono riportate solo per tra
 
 | Regione | Metrica | media | mediana | p95 | peggiore | n |
 |---|---|---:|---:|---:|---:|---:|
-| sagoma testa (capelli + pelle viso) | `boundary_f` | 0.4961 | 0.472 | 0.592 | 0.4108 | 3 |
-| sagoma testa (capelli + pelle viso) | `delta_e2000_mean` | 10.74 | 10.54 | 11.52 | 11.62 | 3 |
-| sagoma testa (capelli + pelle viso) | `delta_e2000_p95` | 31.54 | 30.09 | 37.41 | 38.22 | 3 |
-| sagoma testa (capelli + pelle viso) | `iou` | 0.8637 | 0.8546 | 0.8842 | 0.8491 | 3 |
-| sagoma testa (capelli + pelle viso) | `lpips` | 0.3731 | 0.396 | 0.4291 | 0.4328 | 3 |
-| sagoma testa (capelli + pelle viso) | `ssim` | 0.4383 | 0.3979 | 0.5242 | 0.3788 | 3 |
-| capelli | `boundary_f` | 0.3536 | 0.3516 | 0.362 | 0.3461 | 3 |
-| capelli | `delta_e2000_mean` | 10.05 | 9.407 | 11.21 | 11.41 | 3 |
-| capelli | `delta_e2000_p95` | 18.9 | 19.15 | 20.19 | 20.31 | 3 |
-| capelli | `iou` | 0.6151 | 0.6835 | 0.6869 | 0.4745 | 3 |
-| capelli | `lpips` | 0.2808 | 0.3154 | 0.3314 | 0.3332 | 3 |
-| capelli | `orientation_coverage_pct` | 1.938 | 2.419 | 3.298 | 0 | 3 |
-| capelli | `orientation_err_deg` | 33.58 | 33.58 | 37.73 | 38.2 | 2 |
-| capelli | `orientation_err_median_deg` | 29.88 | 29.88 | 34.59 | 35.11 | 2 |
-| capelli | `orientation_err_p95_deg` | 76.53 | 76.53 | 83.85 | 84.66 | 2 |
-| capelli | `ssim` | 0.2913 | 0.2841 | 0.3246 | 0.2607 | 3 |
-| attaccatura | `delta_e2000_mean` | 17.41 | 17.34 | 18.1 | 18.18 | 3 |
-| attaccatura | `delta_e2000_p95` | 35.46 | 36.79 | 37.65 | 37.75 | 3 |
-| attaccatura | `lpips` | 0.07701 | 0.07826 | 0.08079 | 0.08107 | 3 |
-| attaccatura | `ssim` | 0.236 | 0.2212 | 0.2652 | 0.2168 | 3 |
+| sagoma testa (capelli + pelle viso) | `boundary_f` | 0.6418 | 0.6166 | 0.7001 | 0.5993 | 3 |
+| sagoma testa (capelli + pelle viso) | `delta_e2000_mean` | 10.36 | 10.79 | 11.65 | 11.74 | 3 |
+| sagoma testa (capelli + pelle viso) | `delta_e2000_p95` | 31.01 | 31.01 | 34.17 | 34.53 | 3 |
+| sagoma testa (capelli + pelle viso) | `iou` | 0.8935 | 0.8954 | 0.9036 | 0.8805 | 3 |
+| sagoma testa (capelli + pelle viso) | `lpips` | 0.3588 | 0.3959 | 0.4204 | 0.4231 | 3 |
+| sagoma testa (capelli + pelle viso) | `ssim` | 0.4609 | 0.393 | 0.5905 | 0.3772 | 3 |
+| capelli | `boundary_f` | 0.415 | 0.422 | 0.429 | 0.3931 | 3 |
+| capelli | `delta_e2000_mean` | 10.49 | 11.14 | 11.16 | 11.16 | 3 |
+| capelli | `delta_e2000_p95` | 19.4 | 20.03 | 21.11 | 21.23 | 3 |
+| capelli | `iou` | 0.6528 | 0.7132 | 0.7185 | 0.5261 | 3 |
+| capelli | `lpips` | 0.2752 | 0.3111 | 0.3234 | 0.3248 | 3 |
+| capelli | `orientation_coverage_pct` | 1.175 | 1.713 | 1.801 | 0 | 3 |
+| capelli | `orientation_err_deg` | 31.25 | 31.25 | 34.63 | 35 | 2 |
+| capelli | `orientation_err_median_deg` | 22.18 | 22.18 | 23.07 | 23.17 | 2 |
+| capelli | `orientation_err_p95_deg` | 75.36 | 75.36 | 84.58 | 85.6 | 2 |
+| capelli | `ssim` | 0.2762 | 0.2809 | 0.284 | 0.2634 | 3 |
+| attaccatura | `delta_e2000_mean` | 17.39 | 16.83 | 19.48 | 19.77 | 3 |
+| attaccatura | `delta_e2000_p95` | 34.86 | 32.86 | 38.98 | 39.66 | 3 |
+| attaccatura | `lpips` | 0.07828 | 0.07753 | 0.08165 | 0.0821 | 3 |
+| attaccatura | `ssim` | 0.2027 | 0.2065 | 0.2142 | 0.1867 | 3 |
 
 ## Motore `legacy` — soggetti SINTETICO (demo, non misura su volti reali)
 
@@ -67,16 +67,16 @@ Queste righe sono escluse da medie e rapporti sopra; sono riportate solo per tra
 
 | Regione | Metrica | media | mediana | p95 | peggiore | n |
 |---|---|---:|---:|---:|---:|---:|
-| pelle del viso | `boundary_f` | 0.2714 | 0.2352 | 0.381 | 0.1817 | 3 |
-| pelle del viso | `delta_e2000_mean` | 11.75 | 11.94 | 12.61 | 12.68 | 3 |
-| pelle del viso | `delta_e2000_p95` | 38.26 | 38.62 | 42.65 | 43.1 | 3 |
-| pelle del viso | `iou` | 0.5482 | 0.4749 | 0.6983 | 0.4467 | 3 |
-| pelle del viso | `lpips` | 0.3215 | 0.3331 | 0.3458 | 0.3472 | 3 |
-| pelle del viso | `ssim` | 0.545 | 0.5364 | 0.5867 | 0.5064 | 3 |
-| landmark del viso | `landmark_err_iod` | 0.01593 | 0.01593 | 0.01593 | 0.01593 | 1 |
-| landmark del viso | `landmark_err_iod_stable` | 0.007719 | 0.007719 | 0.007719 | 0.007719 | 1 |
-| landmark del viso | `landmark_err_px` | 2.926 | 2.926 | 2.926 | 2.926 | 1 |
-| landmark del viso | `landmark_err_px_stable` | 1.418 | 1.418 | 1.418 | 1.418 | 1 |
+| pelle del viso | `boundary_f` | 0.4113 | 0.3835 | 0.55 | 0.2821 | 3 |
+| pelle del viso | `delta_e2000_mean` | 11.72 | 12.81 | 12.99 | 13.01 | 3 |
+| pelle del viso | `delta_e2000_p95` | 42.36 | 42.39 | 43.06 | 43.14 | 3 |
+| pelle del viso | `iou` | 0.7099 | 0.743 | 0.7854 | 0.5965 | 3 |
+| pelle del viso | `lpips` | 0.3062 | 0.3336 | 0.3432 | 0.3443 | 3 |
+| pelle del viso | `ssim` | 0.53 | 0.4887 | 0.6234 | 0.4631 | 3 |
+| landmark del viso | `landmark_err_iod` | 0.01446 | 0.01446 | 0.01446 | 0.01446 | 1 |
+| landmark del viso | `landmark_err_iod_stable` | 0.006287 | 0.006287 | 0.006287 | 0.006287 | 1 |
+| landmark del viso | `landmark_err_px` | 2.655 | 2.655 | 2.655 | 2.655 | 1 |
+| landmark del viso | `landmark_err_px_stable` | 1.155 | 1.155 | 1.155 | 1.155 | 1 |
 
 _Nessuna vista di validazione: nessun rapporto con la soglia di rumore._
 
@@ -88,26 +88,46 @@ Queste righe sono escluse da medie e rapporti sopra; sono riportate solo per tra
 
 | Regione | Metrica | media | mediana | p95 | peggiore | n |
 |---|---|---:|---:|---:|---:|---:|
-| sagoma testa (capelli + pelle viso) | `boundary_f` | 0.2869 | 0.2662 | 0.3563 | 0.2282 | 3 |
-| sagoma testa (capelli + pelle viso) | `delta_e2000_mean` | 14.87 | 15.16 | 17.77 | 18.06 | 3 |
-| sagoma testa (capelli + pelle viso) | `delta_e2000_p95` | 40.39 | 40.99 | 41.82 | 41.91 | 3 |
-| sagoma testa (capelli + pelle viso) | `iou` | 0.6131 | 0.6249 | 0.6394 | 0.5735 | 3 |
-| sagoma testa (capelli + pelle viso) | `lpips` | 0.4634 | 0.5054 | 0.5461 | 0.5506 | 3 |
-| sagoma testa (capelli + pelle viso) | `ssim` | 0.4161 | 0.3712 | 0.5012 | 0.3614 | 3 |
-| capelli | `boundary_f` | 0.1321 | 0.07963 | 0.2929 | 0 | 3 |
-| capelli | `delta_e2000_mean` | 17.39 | 17.32 | 24.5 | 25.29 | 3 |
-| capelli | `delta_e2000_p95` | 33.74 | 38.1 | 42.01 | 42.44 | 3 |
-| capelli | `iou` | 0.1266 | 0.08147 | 0.2765 | 0 | 3 |
-| capelli | `lpips` | 0.3609 | 0.4204 | 0.4397 | 0.4419 | 3 |
-| capelli | `orientation_coverage_pct` | 3.901 | 5.052 | 5.483 | 1.121 | 3 |
-| capelli | `orientation_err_deg` | 40.92 | 34.79 | 52.37 | 54.33 | 3 |
-| capelli | `orientation_err_median_deg` | 40.37 | 32.74 | 55.05 | 57.53 | 3 |
-| capelli | `orientation_err_p95_deg` | 80.61 | 82.71 | 86.45 | 86.86 | 3 |
-| capelli | `ssim` | 0.2364 | 0.235 | 0.2609 | 0.2103 | 3 |
-| attaccatura | `delta_e2000_mean` | 13.3 | 10.29 | 19.68 | 20.73 | 3 |
-| attaccatura | `delta_e2000_p95` | 30.45 | 29.31 | 37.81 | 38.75 | 3 |
-| attaccatura | `lpips` | 0.1044 | 0.105 | 0.1129 | 0.1138 | 3 |
-| attaccatura | `ssim` | 0.2015 | 0.2155 | 0.2386 | 0.1477 | 3 |
+| sagoma testa (capelli + pelle viso) | `boundary_f` | 0.3269 | 0.2849 | 0.4232 | 0.2574 | 3 |
+| sagoma testa (capelli + pelle viso) | `delta_e2000_mean` | 10.85 | 11.33 | 11.7 | 11.74 | 3 |
+| sagoma testa (capelli + pelle viso) | `delta_e2000_p95` | 38.56 | 38.63 | 40.18 | 40.35 | 3 |
+| sagoma testa (capelli + pelle viso) | `iou` | 0.6814 | 0.6655 | 0.7102 | 0.6635 | 3 |
+| sagoma testa (capelli + pelle viso) | `lpips` | 0.4104 | 0.4649 | 0.474 | 0.475 | 3 |
+| sagoma testa (capelli + pelle viso) | `ssim` | 0.431 | 0.3754 | 0.5285 | 0.3722 | 3 |
+| capelli | `boundary_f` | 0.2503 | 0.1757 | 0.4186 | 0.1296 | 3 |
+| capelli | `delta_e2000_mean` | 10.15 | 9.906 | 10.58 | 10.66 | 3 |
+| capelli | `delta_e2000_p95` | 26.17 | 25.6 | 30.05 | 30.54 | 3 |
+| capelli | `iou` | 0.4246 | 0.4255 | 0.427 | 0.4212 | 3 |
+| capelli | `lpips` | 0.3211 | 0.3607 | 0.3829 | 0.3854 | 3 |
+| capelli | `orientation_coverage_pct` | 4.393 | 3.706 | 5.6 | 3.663 | 3 |
+| capelli | `orientation_err_deg` | 25.3 | 25.03 | 30.98 | 31.64 | 3 |
+| capelli | `orientation_err_median_deg` | 21.81 | 18.53 | 30.34 | 31.65 | 3 |
+| capelli | `orientation_err_p95_deg` | 60.81 | 62.56 | 67.96 | 68.56 | 3 |
+| capelli | `ssim` | 0.2679 | 0.2794 | 0.2835 | 0.2404 | 3 |
+| attaccatura | `delta_e2000_mean` | 19.46 | 18.39 | 23.9 | 24.51 | 3 |
+| attaccatura | `delta_e2000_p95` | 42.23 | 40.91 | 47.3 | 48.01 | 3 |
+| attaccatura | `lpips` | 0.108 | 0.1147 | 0.1171 | 0.1173 | 3 |
+| attaccatura | `ssim` | 0.1589 | 0.1464 | 0.1924 | 0.1329 | 3 |
+
+## Geometria — verità SINTETICA (non è una misura su volti reali)
+
+Errori contro la **verità sintetica** (`parted-engine synth` + `parted-bench geometry`): la geometria ricostruita
+dall'app è confrontata con la mesh nota da cui sono state renderizzate le foto. Sono risultati SINTETICI, non una
+misura su volti reali. Superfici campionate in modo uniforme (seed fisso, 200k punti); **Chamfer** = media delle due
+distanze medie al punto più vicino; **HD95** = massimo dei due 95° percentili; in mm con il `meters_per_unit` della
+verità. *assoluto* = confronto diretto (stessi assi e origine); *allineato* = dopo la migliore similitudine (scala,
+rotazione, traslazione) trovata con ICP simmetrico troncato. *Viso* = nodo `head` davanti al piano delle orecchie;
+*testa intera* = tutti i nodi. Pose: errore di rotazione (gradi), di posizione (% della distanza camera-testa) e di
+focale (% con focali in pixel normalizzate all'altezza immagine), per ogni camera con `source_photo_role`; il valore
+mostrato è il caso peggiore sulle camere. Scala: `raw` confronta direttamente `meters_per_unit`; `fisico` tiene conto
+del cambio di unità dato dall'allineamento (`mpu / (scala_allineamento · mpu_verità) - 1`).
+
+| Soggetto | Ricostruzione | Testa assoluto Chamfer / HD95 (mm) | Testa allineato Chamfer / HD95 (mm) | Viso allineato Chamfer / HD95 (mm) | Rotazione max (°) ass. / all. | Posizione max (%) | Focale max (%) | Scala raw / fisica (%) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `phone-26mm` **SINTETICO** | `phone-26mm-v1` | 3.691 / 9.217 | 2.539 / 9.455 | 2.328 / 7.248 | n/d / n/d | n/d | n/d | n/d / n/d |
+| `phone-26mm` **SINTETICO** | `phone-26mm-v2` | 1.979 / 4.207 | 1.868 / 4.188 | 1.698 / 3.405 | 3.665 / 2.008 | 3.474 | 0.9635 | 16.48 / 17.51 |
+| `studio-50mm` **SINTETICO** | `studio-50mm-v1` | 4.239 / 13.51 | 1.923 / 5.526 | 1.931 / 5.165 | n/d / n/d | n/d | n/d | n/d / n/d |
+| `studio-50mm` **SINTETICO** | `studio-50mm-v2` | 1.718 / 3.325 | 1.242 / 2.695 | 1.336 / 2.843 | 3.422 / 2.611 | 5.67 | 0.3785 | 18.68 / 19.24 |
 
 ## Come leggere le metriche
 

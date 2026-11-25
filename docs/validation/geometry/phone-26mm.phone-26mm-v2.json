@@ -1,0 +1,165 @@
+{
+  "cameras": {
+    "absolute": {
+      "front": {
+        "focal_error_pct": -0.963495,
+        "intrinsics_status": "exif",
+        "position_error_pct_of_distance": 5.040338,
+        "rotation_error_deg": 3.382135
+      },
+      "left": {
+        "focal_error_pct": 0.005626,
+        "intrinsics_status": "exif",
+        "position_error_pct_of_distance": 3.781811,
+        "rotation_error_deg": 3.054788
+      },
+      "right": {
+        "focal_error_pct": 0.001889,
+        "intrinsics_status": "exif",
+        "position_error_pct_of_distance": 1.109934,
+        "rotation_error_deg": 3.665462
+      }
+    },
+    "aligned": {
+      "front": {
+        "focal_error_pct": -0.963495,
+        "intrinsics_status": "exif",
+        "position_error_pct_of_distance": 2.018291,
+        "rotation_error_deg": 1.556881
+      },
+      "left": {
+        "focal_error_pct": 0.005626,
+        "intrinsics_status": "exif",
+        "position_error_pct_of_distance": 3.474155,
+        "rotation_error_deg": 1.670812
+      },
+      "right": {
+        "focal_error_pct": 0.001889,
+        "intrinsics_status": "exif",
+        "position_error_pct_of_distance": 2.011927,
+        "rotation_error_deg": 2.008208
+      }
+    }
+  },
+  "gt_meters_per_unit": 0.14366,
+  "label": "phone-26mm-v2",
+  "provenance": {
+    "git": {
+      "commit": "f086759f5a9db0259c89bef40375b811665faaeb"
+    },
+    "gt_mesh_sha256": "491846558a4111a474905fe1e9e6780da82f11b8aca7f9ec5a817d3f7cbde970",
+    "packages": {
+      "jsonschema": "4.26.0",
+      "lpips": "0.1.4",
+      "mediapipe": "1.2.3",
+      "numpy": "2.5.5",
+      "opencv-python-headless": "5.1.0.95",
+      "parted-bench": "0.1.0",
+      "pillow": "13.0.0",
+      "python": "3.12.10",
+      "scikit-image": "0.26.0",
+      "scipy": "1.18.1",
+      "torch": "2.15.0+cpu",
+      "torchvision": "0.29.2+cpu"
+    },
+    "samples": 200000,
+    "scene_mesh_sha256": "e50c33ae515432a252b0a684b7836982d8b0a94d9e7e5621499234bbef034529",
+    "seed": 0
+  },
+  "scale": {
+    "gt_meters_per_unit": 0.14366,
+    "physical_error_pct": 17.507165,
+    "raw_error_pct": 16.477221,
+    "scene_meters_per_unit": 0.167331,
+    "scene_status": "estimated"
+  },
+  "schema": "parted-geometry-report/1",
+  "shape": {
+    "absolute": {
+      "face": {
+        "chamfer_mm": 2.091531,
+        "chamfer_units": 0.014559,
+        "hd95_mm": 4.04392,
+        "hd95_units": 0.028149,
+        "n_a": 146218,
+        "n_b": 146878
+      },
+      "whole": {
+        "chamfer_mm": 1.978922,
+        "chamfer_units": 0.013775,
+        "hd95_mm": 4.206944,
+        "hd95_units": 0.029284,
+        "n_a": 200000,
+        "n_b": 200000
+      }
+    },
+    "aligned": {
+      "face": {
+        "chamfer_mm": 1.698278,
+        "chamfer_units": 0.011822,
+        "hd95_mm": 3.404902,
+        "hd95_units": 0.023701,
+        "n_a": 146218,
+        "n_b": 147205
+      },
+      "whole": {
+        "chamfer_mm": 1.86794,
+        "chamfer_units": 0.013003,
+        "hd95_mm": 4.188154,
+        "hd95_units": 0.029153,
+        "n_a": 200000,
+        "n_b": 200000
+      }
+    },
+    "alignment": {
+      "iterations": 83,
+      "method": "symmetric trimmed ICP with scale (trim 0.9), init: identity rotation, bbox-diagonal scale, bbox centres",
+      "rmse_units": 0.015483,
+      "rotation": [
+        [
+          0.999988,
+          0.000539,
+          0.004834
+        ],
+        [
+          -0.000697,
+          0.99946,
+          0.032858
+        ],
+        [
+          -0.004814,
+          -0.032861,
+          0.999448
+        ]
+      ],
+      "rotation_deg": 1.903579,
+      "scale": 0.991235,
+      "translation": [
+        0.000945,
+        -0.000102,
+        0.023972
+      ]
+    },
+    "ear_plane_z": -0.274351,
+    "sampling_floor": {
+      "face": {
+        "chamfer_mm": 0.331525,
+        "chamfer_units": 0.002308,
+        "hd95_mm": 0.647296,
+        "hd95_units": 0.004506,
+        "n_a": 146218,
+        "n_b": 146230
+      },
+      "whole": {
+        "chamfer_mm": 0.393142,
+        "chamfer_units": 0.002737,
+        "hd95_mm": 0.76761,
+        "hd95_units": 0.005343,
+        "n_a": 200000,
+        "n_b": 200000
+      }
+    }
+  },
+  "subject_id": "phone-26mm",
+  "synthetic": true
+}

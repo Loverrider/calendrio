@@ -1,5 +1,5 @@
 // Exports the reconstructed scene in the parted-scene/1 format (schema/README.md) through the benchmark hook:
-//   node tests/e2e/export-scene.js --subject <dir> --out <scene_dir> [--height 1500]
+//   node tests/e2e/export-scene.js --subject <dir> --out <scene_dir> [--height 1500] [--geometry v1|v2]
 // Writes scene.json, geometry.glb, skin_<node>.png, groom.bin and reference_web/<camera>.png / <camera>.nohair.png
 // (web renders at the scene cameras, transparent background, hair visible / hidden).
 // Cameras: front, right, left, back (pitch 0) plus the validation roles of the manifest.
@@ -13,14 +13,14 @@ const { buildModel, gitCommit, loadManifest, openSession, parseFlags, parseHeigh
 const namePattern = /^[a-z0-9_]+$/;
 
 async function main() {
-  const args = parseFlags(process.argv.slice(2), { height: 1500 }, ['subject', 'out']);
+  const args = parseFlags(process.argv.slice(2), { height: 1500, geometry: 'v2' }, ['subject', 'out']);
   const height = parseHeight(args.height);
   const subject = path.resolve(args.subject);
   const out = path.resolve(args.out);
   const { manifest, construction, targets } = loadManifest(subject, await readFile(path.join(subject, 'manifest.json'), 'utf8'));
   await mkdir(path.join(out, 'reference_web'), { recursive: true });
 
-  const session = await openSession();
+  const session = await openSession(args.geometry);
   const { browser, page, errors, requests } = session;
   try {
     const info = await buildModel(session, construction);

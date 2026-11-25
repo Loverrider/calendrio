@@ -1,5 +1,9 @@
 import { FaceLandmarker, FilesetResolver, ImageSegmenter } from '@mediapipe/tasks-vision';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
+import { readExif, type ExifData } from './geometry/exif';
+import { geometryV2 } from './geometry/mode';
+import { keepHeadComponent } from './geometry/headMask';
+import { benchEnabled } from './benchCamera';
 import simdLoader from '../../node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_internal.js?url';
 import simdBinary from '../../node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_internal.wasm?url';
 import scalarLoader from '../../node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_nosimd_internal.js?url';
@@ -96,6 +100,8 @@ export type Scan = {
   rows: Array<Bounds | undefined>;
   top: number;
   bottom: number;
+  // EXIF of the original file (JPEG only; {} for other formats). Read only by the v2 geometry.
+  exif?: ExifData;
 };
 
 function scan(canvas: HTMLCanvasElement, mask: Uint8Array, width: number, height: number, landmarks?: NormalizedLandmark[]): Scan {
@@ -135,7 +141,7 @@ export function rowAt(scan: Scan, y: number) {
   };
 }
 
-function profileFrom(scan: Scan): Profile {
+export function profileFrom(scan: Scan): Profile {
   const height = scan.bottom - scan.top;
   const { landmarks } = scan;
   const eyeWidth = landmarks ? Math.abs(landmarks[263].x - landmarks[33].x) : 0;
@@ -185,6 +191,7 @@ export async function analyze(photos: Photos, progress: (message: string) => voi
   for (const angle of angles) {
     progress(`Analisi · ${angleNames[angle]}`);
     const canvas = await decode(photos[angle], angle);
+    const exif = geometryV2() ? readExif(await photos[angle].arrayBuffer().catch(() => new ArrayBuffer(0))) : undefined;
     await nextPaint();
     const faces = face.detect(canvas).faceLandmarks;
     if (faces.length > 1) throw new Error(`${angleNames[angle]}. Inquadra una sola persona.`);
@@ -193,7 +200,8 @@ export async function analyze(photos: Photos, progress: (message: string) => voi
       if (!landmarks) throw new Error('Volto non rilevato nella foto frontale. Usa luce uniforme e guarda l’obiettivo.');
       const width = landmarks[454].x - landmarks[234].x;
       const center = (landmarks[454].x + landmarks[234].x) / 2;
-      if (width < .15 || Math.abs(landmarks[1].x - center) > width * .17) {
+      // The benchmark hook (?bench) accepts smaller faces: the synthetic studio rig (50 mm at 1.6 m) gives 14.9%.
+      if (width < (benchEnabled() ? .1 : .15) || Math.abs(landmarks[1].x - center) > width * .17) {
         throw new Error('Il volto nella foto frontale deve essere al centro e rivolto verso l’obiettivo.');
       }
     }
@@ -203,6 +211,7 @@ export async function analyze(photos: Photos, progress: (message: string) => voi
       scans[angle] = scan(canvas, mask.getAsUint8Array().slice(), mask.width, mask.height, landmarks);
     });
     const current = scans[angle]!;
+    if (exif) current.exif = exif;
     if (current.top < 0 || current.top < .018 || current.bottom - current.top < .28) {
       throw new Error(`${angleNames[angle]}. Lascia un po’ di spazio sopra la testa e includi il mento.`);
     }
@@ -213,4 +222,27 @@ export async function analyze(photos: Photos, progress: (message: string) => voi
   progress('Composizione della testa e del taglio');
   await nextPaint();
   return { front: scans.front!, right: a.direction === 1 ? a : b, left: a.direction === 1 ? b : a, topology };
+}
+
+// Geometry v2 only: the same analysis on masks reduced to the head component (extra segmenter blobs removed), and the
+// profile assignment (right = nose towards the image right) and nose position recomputed on those masks.
+export function cleanForGeometry(inputs: Awaited<ReturnType<typeof analyze>>) {
+  const clean = (source: Scan): Scan => {
+    const { mask } = keepHeadComponent(source.mask, source.width, source.height);
+    const next = scan(source.canvas, mask, source.width, source.height, source.landmarks);
+    next.exif = source.exif;
+    return next;
+  };
+  const front = clean(inputs.front);
+  const profiles = [inputs.right, inputs.left].map((profile): Profile => {
+    const cleaned = clean(profile.scan);
+    try {
+      return profileFrom(cleaned);
+    } catch {
+      return { ...profile, scan: cleaned };
+    }
+  });
+  const right = profiles.find(profile => profile.direction === 1);
+  const left = profiles.find(profile => profile.direction === -1);
+  return { ...inputs, front, right: right && left ? right : profiles[0], left: right && left ? left : profiles[1] };
 }

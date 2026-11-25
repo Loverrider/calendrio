@@ -13,7 +13,9 @@ import {
 import type { BenchExportOptions, BenchInfo, BenchRenderOptions, PartedBench } from './benchCamera';
 import { demoHair } from './hairProfile';
 import type { HairProfile } from './hairProfile';
-import { analyze } from './vision';
+import { analyze, cleanForGeometry } from './vision';
+import { fitGeometry } from './geometry/fitScan';
+import { geometryV2 } from './geometry/mode';
 import type { Photos } from './vision';
 
 export type ViewAngle = 'front' | 'right' | 'left' | 'back';
@@ -21,7 +23,10 @@ export type HairEngine = 'fibres' | 'legacy';
 export type Head = Awaited<ReturnType<typeof createHead>>;
 
 export async function createHead(photos: Photos, progress: (message: string) => void) {
-  return buildHead(await analyze(photos, progress));
+  const analysed = await analyze(photos, progress);
+  if (!geometryV2()) return buildHead(analysed);
+  const inputs = cleanForGeometry(analysed);
+  return buildHead(inputs, await fitGeometry(inputs, progress));
 }
 
 const viewPositions: Record<ViewAngle, number> = {
