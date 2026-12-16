@@ -47,7 +47,7 @@ export function createSupabaseRepo(supabase: SupabaseClient): Repo {
       const uid = await userId();
       const p: any = ok(await supabase.from("profiles").select("*").eq("id", uid).maybeSingle());
       if (!p) return null;
-      const ints: any[] = ok(await supabase.from("user_interests").select("topic_key").eq("user_id", uid));
+      const ints: any[] = ok(await supabase.from("user_interests").select("topic_key").eq("user_id", uid)) ?? [];
       return {
         id: p.id,
         displayName: p.display_name,
@@ -86,7 +86,7 @@ export function createSupabaseRepo(supabase: SupabaseClient): Repo {
           .lt("starts_at", toIso)
           .gte("ends_at", fromIso)
           .order("starts_at"),
-      );
+      ) ?? [];
       return rows.map(toEvent);
     },
     async createEvent(e) {
@@ -101,7 +101,7 @@ export function createSupabaseRepo(supabase: SupabaseClient): Repo {
     async listFeedback(limit = 200): Promise<Feedback[]> {
       const rows: any[] = ok(
         await supabase.from("suggestion_feedback").select("*").order("created_at", { ascending: false }).limit(limit),
-      );
+      ) ?? [];
       return rows.map((r) => ({
         source: r.source,
         externalId: r.external_id,
