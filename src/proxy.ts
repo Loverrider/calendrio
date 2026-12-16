@@ -14,7 +14,7 @@ export async function proxy(request: NextRequest) {
   const toLogin = () => NextResponse.redirect(new URL("/login", request.url));
 
   if (isMockMode()) {
-    if (isPublic(pathname)) return NextResponse.next();
+    if (isPublic(pathname) || pathname === "/api/dev/reset") return NextResponse.next();
     return request.cookies.get("orbit_demo")?.value === "1" ? NextResponse.next() : toLogin();
   }
 

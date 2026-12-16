@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDaysKey, eachDayKey, localDateKey, weekdayIt } from "./dates";
+import { addDaysKey, addMonthsKey, eachDayKey, localDateKey, monthGridRange, romeDateTimeToIso, weekdayIt, weekStartKey } from "./dates";
 
 describe("dates", () => {
   it("localDateKey uses Europe/Rome", () => {
@@ -29,5 +29,31 @@ describe("romeMidnightIso", () => {
   it("handles winter and summer offsets", () => {
     expect(romeMidnightIso("2026-01-10")).toBe("2026-01-10T00:00:00+01:00");
     expect(romeMidnightIso("2026-07-10")).toBe("2026-07-10T00:00:00+02:00");
+  });
+});
+
+describe("romeDateTimeToIso", () => {
+  it("inverno e estate", () => {
+    expect(romeDateTimeToIso("2026-12-16", "20:00")).toBe("2026-12-16T20:00:00+01:00");
+    expect(romeDateTimeToIso("2026-07-01", "20:00")).toBe("2026-07-01T20:00:00+02:00");
+  });
+  it("passaggio all'ora legale 2026-03-29", () => {
+    expect(romeDateTimeToIso("2026-03-29", "01:30")).toBe("2026-03-29T01:30:00+01:00");
+    expect(romeDateTimeToIso("2026-03-29", "03:30")).toBe("2026-03-29T03:30:00+02:00");
+    expect(romeDateTimeToIso("2026-03-29", "12:00")).toBe("2026-03-29T12:00:00+02:00");
+  });
+  it("passaggio all'ora solare 2026-10-25", () => {
+    expect(romeDateTimeToIso("2026-10-25", "01:30")).toBe("2026-10-25T01:30:00+02:00");
+    expect(romeDateTimeToIso("2026-10-25", "03:30")).toBe("2026-10-25T03:30:00+01:00");
+    expect(romeDateTimeToIso("2026-10-25", "20:00")).toBe("2026-10-25T20:00:00+01:00");
+  });
+});
+
+describe("griglie calendario", () => {
+  it("weekStartKey e mesi", () => {
+    expect(weekStartKey("2026-12-16")).toBe("2026-12-14");
+    expect(weekStartKey("2026-12-20")).toBe("2026-12-14");
+    expect(addMonthsKey("2026-12-16", 1)).toBe("2027-01-01");
+    expect(monthGridRange("2026-12-16")).toEqual({ from: "2026-11-30", to: "2027-01-03" });
   });
 });
