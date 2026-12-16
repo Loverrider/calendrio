@@ -5,7 +5,7 @@ import { computeDensity, haversineKm, rankSuggestions, topicMultipliers } from "
 
 const now = new Date("2026-12-16T10:00:00Z");
 const daysAgo = (n: number) => new Date(now.getTime() - n * 86_400_000).toISOString();
-const fb = (action: Feedback["action"], ago = 1, topicKey: string | null = null, i = Math.random()): Feedback => ({
+const fb = (action: Feedback["action"], ago = 1, topicKey: string | null = null, i: string | number = Math.random()): Feedback => ({
   source: "fixture", externalId: `x${i}`, action, topicKey, createdAt: daysAgo(ago),
 });
 const many = (nDis: number, nAcc: number, ago = 1) => [
@@ -142,7 +142,7 @@ describe("rankSuggestions", () => {
   it("topic multiplier penalizes frequently dismissed topic", () => {
     const a = ev({ id: "a", topicKeys: ["sport", "sport.calcio"] });
     const b = ev({ id: "b", topicKeys: ["sport", "sport.basket"] });
-    const feedback = [fb("dismissed", 1, "sport.calcio", 1), fb("dismissed", 1, "sport.calcio", 2), fb("accepted", 1, "music.techno", 3), fb("accepted", 1, "music.techno", 4), fb("accepted", 1, "music.techno", 5)];
+    const feedback = [fb("dismissed", 1, "sport.calcio", 1), fb("dismissed", 1, "sport.calcio", 2), ...Array.from({ length: 8 }, (_, i) => fb("accepted", 1, "music.techno", 10 + i))];
     const r = rankSuggestions({ ...base, events: [a, b], feedback, profile: { ...profile, interests: ["sport.calcio", "sport.basket"] } });
     expect(r.days["2026-12-19"].map((s) => s.id)).toEqual(["b", "a"]);
   });
