@@ -1,0 +1,38 @@
+{
+  "_embedded": {
+    "events": [
+      {
+        "id": "tm-techno-1", "name": "Berlin Techno Night", "url": "https://www.ticketmaster.it/event/tm-techno-1",
+        "images": [
+          { "url": "https://img.example/a_4_3.jpg", "ratio": "4_3", "width": 1000 },
+          { "url": "https://img.example/a_16_9_small.jpg", "ratio": "16_9", "width": 640 },
+          { "url": "https://img.example/a_16_9_big.jpg", "ratio": "16_9", "width": 1136 }
+        ],
+        "dates": { "start": { "localDate": "2026-12-19", "localTime": "23:00:00", "dateTime": "2026-12-19T22:00:00Z" } },
+        "classifications": [{ "segment": { "name": "Music" }, "genre": { "name": "Dance/Electronic" }, "subGenre": { "name": "Techno" } }],
+        "priceRanges": [{ "type": "standard", "currency": "EUR", "min": 25.5, "max": 40 }],
+        "_embedded": { "venues": [{ "name": "Fabrique", "city": { "name": "Milano" }, "location": { "longitude": "9.2386", "latitude": "45.4325" } }] }
+      },
+      {
+        "id": "tm-soccer-1", "name": "Milan - Inter", "url": "https://www.ticketmaster.it/event/tm-soccer-1",
+        "images": [{ "url": "https://img.example/s.jpg", "ratio": "3_2", "width": 500 }],
+        "dates": { "start": { "localDate": "2026-12-20", "dateTime": "2026-12-20T19:45:00Z" } },
+        "classifications": [{ "segment": { "name": "Sports" }, "genre": { "name": "Soccer" } }],
+        "_embedded": { "venues": [{ "name": "San Siro", "city": { "name": "Milano" }, "location": { "longitude": "9.1240", "latitude": "45.4781" } }] }
+      },
+      {
+        "id": "tm-dateonly-1", "name": "Mostra Futurista",
+        "dates": { "start": { "localDate": "2026-12-22", "dateOnly": true } },
+        "classifications": [{ "segment": { "name": "Arts & Theatre" }, "genre": { "name": "Fine Art" } }],
+        "_embedded": { "venues": [{ "name": "Palazzo Reale", "city": { "name": "Milano" }, "location": { "longitude": "9.1912", "latitude": "45.4637" } }] }
+      },
+      {
+        "id": "tm-nocoords-1", "name": "Evento senza coordinate",
+        "dates": { "start": { "localDate": "2026-12-21", "dateTime": "2026-12-21T20:00:00Z" } },
+        "classifications": [{ "segment": { "name": "Music" }, "genre": { "name": "Rock" } }],
+        "_embedded": { "venues": [{ "name": "Boh", "city": { "name": "Milano" } }] }
+      }
+    ]
+  },
+  "page": { "size": 200, "totalElements": 4, "totalPages": 1, "number": 0 }
+}
