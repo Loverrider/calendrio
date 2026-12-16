@@ -5,9 +5,11 @@ import { ServiceWorker } from "./sw-register";
 export const metadata: Metadata = {
   title: "Orbit",
   description: "Il calendario che ti suggerisce eventi vicino a te.",
+  appleWebApp: { capable: true, title: "Orbit", statusBarStyle: "black-translucent" },
+  icons: { icon: "/favicon.ico", apple: "/icons/icon-192.png" },
 };
 
-export const viewport: Viewport = { themeColor: "#05060a" };
+export const viewport: Viewport = { themeColor: "#05060a", viewportFit: "cover", width: "device-width", initialScale: 1 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

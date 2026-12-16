@@ -8,9 +8,7 @@ Next.js (App Router) + TypeScript, Tailwind CSS, Supabase (auth + Postgres con R
 ## Setup
 1. Crea un progetto su [Supabase](https://supabase.com).
 2. Esegui `supabase/migrations/0001_init.sql` (SQL editor oppure `supabase db push`).
-3. Auth > Providers: abilita **Email** (magic link) e **Google**.
-   - Google Cloud Console: crea un OAuth client (Web) con redirect `https://<project>.supabase.co/auth/v1/callback`, poi incolla client id/secret in Supabase.
-   - Auth > URL Configuration: imposta Site URL e aggiungi `http://localhost:3000/auth/callback` (e l'URL di produzione `/auth/callback`) ai Redirect URLs.
+3. Auth > Providers: abilita **Email** (magic link) e **Google** (vedi "Pubblicazione su Vercel" per URL e redirect).
 4. Ottieni una chiave su [developer.ticketmaster.com](https://developer.ticketmaster.com).
 5. `cp .env.example .env.local` e compila le variabili.
 6. `npm install && npm run dev`
@@ -21,5 +19,10 @@ Next.js (App Router) + TypeScript, Tailwind CSS, Supabase (auth + Postgres con R
 ## Script
 `npm run lint`, `typecheck`, `test`, `test:e2e`, `build`.
 
-## Deploy su Vercel
-Importa il repo, imposta le variabili d'ambiente di `.env.example` (con `MOCK_PROVIDERS=0`) e aggiungi il dominio di produzione ai Redirect URLs di Supabase.
+## Pubblicazione su Vercel
+1. Crea un progetto su [Supabase](https://supabase.com) ed esegui `supabase/migrations/0001_init.sql` nel SQL Editor.
+2. Supabase > Authentication > URL Configuration: Site URL = URL di produzione Vercel; Redirect URLs: `https://<dominio>/auth/callback` e `http://localhost:3000/auth/callback`.
+3. Abilita i provider **Email** (magic link) e **Google** (client OAuth su Google Cloud Console, redirect URI autorizzato `https://<project-ref>.supabase.co/auth/v1/callback`).
+4. Ottieni la Consumer Key su [developer.ticketmaster.com](https://developer.ticketmaster.com).
+5. Su vercel.com: Add New > Project > importa il repo GitHub `loverrider/anatomicvisibility`, scegli il branch di produzione (framework Next.js rilevato in automatico) e imposta `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `TICKETMASTER_API_KEY`. Non serve `MOCK_PROVIDERS` ne' la service role key.
+6. Clicca Deploy, poi inserisci l'URL Vercel ottenuto nel passo 2.
