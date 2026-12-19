@@ -14,3 +14,6 @@ grant select, insert, update, delete on
   public.follows,
   public.alert_states
 to authenticated;
+
+-- suggestion_feedback.id è bigserial: senza questo l'insert fallisce sulla sequenza
+grant usage, select on sequence public.suggestion_feedback_id_seq to authenticated;
