@@ -1,3 +1,4 @@
+import type { AttractionHit, FollowCategory } from "@/lib/contracts";
 import type { Density, Suggestion } from "@/lib/ranking";
 
 export type EventSource = "ticketmaster" | "fixture";
@@ -36,9 +37,29 @@ export interface ProviderResult {
   warning?: "missing_api_key" | "rate_limited" | "provider_error";
 }
 
+export interface AttractionQuery {
+  keyword: string;
+  category: FollowCategory;
+}
+
+export interface AttractionEventQuery {
+  /** ID "attraction" del provider se noto, altrimenti si cerca per parola chiave. */
+  attractionId: string | null;
+  keyword: string;
+  /** Solo per il provider finto (titolo dell'evento); Ticketmaster la ignora. */
+  category?: FollowCategory;
+  lat: number;
+  lng: number;
+  radiusKm: number;
+  from: Date;
+  to: Date;
+}
+
 export interface EventProvider {
   name: EventSource;
   search(q: EventQuery): Promise<ProviderResult>;
+  searchAttractions(q: AttractionQuery): Promise<AttractionHit[]>;
+  searchByAttraction(q: AttractionEventQuery): Promise<ProviderResult>;
 }
 
 export interface SuggestionsResponse {

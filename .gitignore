@@ -45,3 +45,6 @@ next-env.d.ts
 /.mock-data
 /test-results
 /playwright-report
+
+# output locale della skill di design
+/.taste-skill

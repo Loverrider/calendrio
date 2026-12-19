@@ -1,12 +1,13 @@
 "use client";
 import { useState } from "react";
-import { Button } from "@/components/ui/Button";
-import { Field, inputClass } from "@/components/ui/Field";
-import { Sheet } from "@/components/ui/Sheet";
+import { CheckIcon, ExternalLinkIcon, TicketIcon } from "@/components/ui/quartz/Icons";
+import { QButton } from "@/components/ui/quartz/QButton";
+import { QField } from "@/components/ui/quartz/QField";
+import { QSheet } from "@/components/ui/quartz/QSheet";
 import { createEvent, deleteEvent, updateEvent } from "@/lib/actions/events";
 import type { PersonalEvent } from "@/lib/data/types";
 import { localDateKey, romeTime } from "@/lib/dates";
-import { EVENT_COLORS } from "@/lib/schemas";
+import { displayColor, EVENT_PALETTE } from "./colors";
 import { isTicketUrl } from "./helpers";
 
 export interface EventDraft {
@@ -14,17 +15,16 @@ export interface EventDraft {
   date: string;
 }
 
-const COLOR_NAMES = ["Azzurro", "Viola", "Verde", "Rosa", "Ambra"];
-
 export function EventSheet({ draft, onClose, onSaved }: { draft: EventDraft | null; onClose: () => void; onSaved: (msg: string) => void }) {
-  return (
-    <Sheet open={!!draft} onClose={onClose} title={draft?.event ? "Modifica evento" : "Nuovo evento"}>
-      {draft && <EventForm key={draft.event?.id ?? `new-${draft.date}`} draft={draft} onClose={onClose} onSaved={onSaved} />}
-    </Sheet>
-  );
+  // Tiene l'ultima bozza per far finire l'animazione di uscita; `seq` azzera il modulo a ogni apertura.
+  const [last, setLast] = useState<{ draft: EventDraft | null; seq: number }>({ draft, seq: 0 });
+  if (draft && draft !== last.draft) setLast({ draft, seq: last.seq + 1 });
+  const shown = draft ?? last.draft;
+  if (!shown) return null;
+  return <EventDialog key={last.seq} draft={shown} open={!!draft} onClose={onClose} onSaved={onSaved} />;
 }
 
-function EventForm({ draft, onClose, onSaved }: { draft: EventDraft; onClose: () => void; onSaved: (msg: string) => void }) {
+function EventDialog({ draft, open, onClose, onSaved }: { draft: EventDraft; open: boolean; onClose: () => void; onSaved: (msg: string) => void }) {
   const ev = draft.event;
   const [title, setTitle] = useState(ev?.title ?? "");
   const [allDay, setAllDay] = useState(ev?.allDay ?? false);
@@ -33,7 +33,7 @@ function EventForm({ draft, onClose, onSaved }: { draft: EventDraft; onClose: ()
   const [end, setEnd] = useState(ev && !ev.allDay ? romeTime(ev.endsAt) : "10:00");
   const [location, setLocation] = useState(ev?.location ?? "");
   const [notes, setNotes] = useState(ev?.notes ?? "");
-  const [color, setColor] = useState(ev?.color ?? EVENT_COLORS[0]);
+  const [color, setColor] = useState(ev?.color ? displayColor(ev.color) : EVENT_PALETTE[0].value);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -55,100 +55,129 @@ function EventForm({ draft, onClose, onSaved }: { draft: EventDraft; onClose: ()
     setBusy(true);
     const res = await deleteEvent(ev.id);
     setBusy(false);
-    if (!res.ok) return setError("Impossibile eliminare l'evento");
+    if (!res.ok) {
+      setConfirming(false);
+      return setError("Impossibile eliminare l'evento");
+    }
     onSaved("Evento eliminato");
     onClose();
   };
 
-  return (
-    <form onSubmit={save} className="flex flex-col gap-5" noValidate>
-      {ev?.source && (
-        <p className="flex items-center gap-3 text-xs text-white/55">
-          <span className="rounded-full border border-accent/30 px-2 py-0.5 text-[10px] text-accent">da Orbit</span>
-          {isTicketUrl(ev.notes) && (
-            <a href={ev.notes} target="_blank" rel="noopener noreferrer" className="focus-ring text-accent underline-offset-4 hover:underline">
-              Biglietti
-            </a>
-          )}
-        </p>
-      )}
-      <Field label="Titolo" htmlFor="ev-title">
-        <input id="ev-title" data-autofocus value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required className={inputClass} placeholder="Es. Cena con Giulia" />
-      </Field>
-      <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-sm">
-        <span>Tutto il giorno</span>
-        <input type="checkbox" role="switch" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} className="focus-ring size-6 accent-[#a8d8ff]" />
-      </label>
-      <Field label="Data" htmlFor="ev-date">
-        <input id="ev-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} required className={inputClass} />
-      </Field>
-      {!allDay && (
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Inizio" htmlFor="ev-start">
-            <input id="ev-start" type="time" value={start} onChange={(e) => setStart(e.target.value)} required className={inputClass} />
-          </Field>
-          <Field label="Fine" htmlFor="ev-end">
-            <input id="ev-end" type="time" value={end} onChange={(e) => setEnd(e.target.value)} required className={inputClass} />
-          </Field>
-        </div>
-      )}
-      <Field label="Luogo" htmlFor="ev-loc">
-        <input id="ev-loc" value={location} onChange={(e) => setLocation(e.target.value)} maxLength={300} className={inputClass} />
-      </Field>
-      <Field label="Note" htmlFor="ev-notes">
-        <textarea id="ev-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} maxLength={4000} className={`${inputClass} py-3`} />
-      </Field>
-      <div className="flex flex-col gap-2">
-        <span className="label-caps" id="ev-color-label">
-          Colore
-        </span>
-        <div role="radiogroup" aria-labelledby="ev-color-label" className="flex gap-2">
-          {EVENT_COLORS.map((c, i) => (
-            <button
-              key={c}
-              type="button"
-              role="radio"
-              aria-checked={color === c}
-              aria-label={COLOR_NAMES[i]}
-              onClick={() => setColor(c)}
-              className="focus-ring flex size-11 items-center justify-center rounded-full"
-            >
-              <span className={`size-7 rounded-full transition ${color === c ? "ring-2 ring-white ring-offset-2 ring-offset-[#0b0d14]" : ""}`} style={{ background: c }} />
-            </button>
-          ))}
-        </div>
+  const actions = confirming ? (
+    <div className="flex flex-col gap-3">
+      <p className="t-body font-medium">Eliminare questo evento?</p>
+      <div className="flex gap-3">
+        <QButton variant="secondary" onClick={() => setConfirming(false)} className="flex-1 px-4">
+          Annulla
+        </QButton>
+        <button
+          type="button"
+          onClick={remove}
+          disabled={busy}
+          className="press q-focus h-[52px] flex-1 rounded-2xl bg-danger px-4 text-base font-semibold text-white disabled:cursor-default disabled:opacity-40"
+        >
+          Sì, elimina
+        </button>
       </div>
+    </div>
+  ) : (
+    <div className="flex gap-3">
+      {ev && (
+        <QButton variant="secondary" onClick={() => setConfirming(true)} disabled={busy} className="px-5 text-danger">
+          Elimina
+        </QButton>
+      )}
+      <QButton type="submit" form="event-form" disabled={busy} className="flex-1">
+        Salva
+      </QButton>
+    </div>
+  );
 
+  const footer = (
+    <div className="flex flex-col gap-3">
       {error && (
-        <p role="alert" className="text-sm text-rose-300">
+        <p role="alert" className="t-caption text-danger">
           {error}
         </p>
       )}
+      {actions}
+    </div>
+  );
 
-      {confirming ? (
-        <div className="flex flex-col gap-3 rounded-2xl border border-rose-300/20 bg-rose-400/5 p-4">
-          <p className="text-sm">Eliminare questo evento?</p>
-          <div className="flex gap-3">
-            <Button variant="danger" className="flex-1" onClick={remove} disabled={busy}>
-              Sì, elimina
-            </Button>
-            <Button className="flex-1" onClick={() => setConfirming(false)}>
-              Annulla
-            </Button>
+  return (
+    <QSheet open={open} onClose={onClose} title={ev ? "Modifica evento" : "Nuovo evento"} footer={footer}>
+      <form id="event-form" onSubmit={save} className="flex flex-col gap-5 pt-1" noValidate>
+        {ev?.source && (
+          <p className="t-caption flex flex-wrap items-center gap-3">
+            <span className="rounded-full bg-rose-quartz/60 px-2 text-xs font-medium text-ink">da Orbit</span>
+            {isTicketUrl(ev.notes) && (
+              <a href={ev.notes} target="_blank" rel="noopener noreferrer" className="q-focus inline-flex min-h-11 items-center gap-1.5 font-medium text-ink underline decoration-ink/25 underline-offset-4">
+                <TicketIcon className="size-4" />
+                Biglietti
+                <ExternalLinkIcon />
+              </a>
+            )}
+          </p>
+        )}
+        <QField id="ev-title" label="Titolo">
+          <input id="ev-title" data-autofocus value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required className="q-input" placeholder="Es. Cena con Giulia" />
+        </QField>
+        <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3">
+          <span className="t-body">Tutto il giorno</span>
+          <span className="relative inline-block h-[31px] w-[51px] shrink-0 rounded-full has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ink">
+            <input type="checkbox" role="switch" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} className="peer absolute inset-0 z-10 m-0 size-full cursor-pointer opacity-0" />
+            <span aria-hidden="true" className="absolute inset-0 rounded-full bg-ink/15 transition-colors duration-200 peer-checked:bg-ink" />
+            <span
+              aria-hidden="true"
+              className="absolute top-0.5 left-0.5 size-[27px] rounded-full bg-white shadow-[0_1px_3px_rgb(29_27_25/0.3)] transition-transform duration-200 ease-out-strong peer-checked:translate-x-5"
+            />
+          </span>
+        </label>
+        <QField id="ev-date" label="Data">
+          <input id="ev-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} required className="q-input" />
+        </QField>
+        {!allDay && (
+          <div className="grid grid-cols-2 gap-3">
+            <QField id="ev-start" label="Inizio">
+              <input id="ev-start" type="time" value={start} onChange={(e) => setStart(e.target.value)} required className="q-input tabular-nums" />
+            </QField>
+            <QField id="ev-end" label="Fine">
+              <input id="ev-end" type="time" value={end} onChange={(e) => setEnd(e.target.value)} required className="q-input tabular-nums" />
+            </QField>
+          </div>
+        )}
+        <QField id="ev-loc" label="Luogo">
+          <input id="ev-loc" value={location} onChange={(e) => setLocation(e.target.value)} maxLength={300} className="q-input" />
+        </QField>
+        <QField id="ev-notes" label="Note">
+          <textarea id="ev-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} maxLength={4000} className="q-input field-sizing-content h-auto! min-h-24 py-3!" />
+        </QField>
+        <div className="flex flex-col gap-2">
+          <span className="t-label" id="ev-color-label">
+            Colore
+          </span>
+          <div role="radiogroup" aria-labelledby="ev-color-label" className="flex gap-2">
+            {EVENT_PALETTE.map((c) => (
+              <button
+                key={c.value}
+                type="button"
+                role="radio"
+                aria-checked={color === c.value}
+                aria-label={c.name}
+                onClick={() => setColor(c.value)}
+                className="press q-focus flex size-11 items-center justify-center rounded-full"
+              >
+                <span
+                  className={`flex size-8 items-center justify-center rounded-full text-white ${color === c.value ? "ring-2 ring-ink ring-offset-2 ring-offset-quartz-50" : ""}`}
+                  style={{ background: c.value }}
+                >
+                  {color === c.value && <CheckIcon className="size-4" />}
+                </span>
+              </button>
+            ))}
           </div>
         </div>
-      ) : (
-        <div className="flex gap-3">
-          {ev && (
-            <Button variant="danger" onClick={() => setConfirming(true)} disabled={busy}>
-              Elimina
-            </Button>
-          )}
-          <Button type="submit" variant="primary" className="flex-1" disabled={busy}>
-            Salva
-          </Button>
-        </div>
-      )}
-    </form>
+      </form>
+    </QSheet>
   );
 }

@@ -25,22 +25,23 @@ export function WeekView({
 }) {
   const days = eachDayKey(weekStart, addDaysKey(weekStart, 6));
   return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-7 md:gap-2">
+    <div className="flex flex-col md:grid md:grid-cols-7 md:rounded-3xl md:border md:border-line md:bg-white/40">
       {days.map((k) => {
         const today = k === todayKey;
         return (
-          <section key={k} aria-label={longDayLabel(k)} className={`glass flex flex-col gap-3 p-4 md:rounded-2xl md:p-3 ${today ? "border-accent/40" : ""}`}>
+          <section key={k} aria-label={longDayLabel(k)} className="flex gap-3 border-b border-line py-3 last:border-b-0 md:flex-col md:gap-2 md:border-b-0 md:border-r md:p-3 md:last:border-r-0">
             <button
               type="button"
               onClick={() => onNewEvent(k)}
               aria-label={`Nuovo evento: ${longDayLabel(k)}`}
-              className="focus-ring flex min-h-11 items-baseline gap-2 rounded-xl text-left md:flex-col md:gap-0"
+              className="press q-focus flex min-h-11 w-14 shrink-0 flex-col items-center rounded-xl md:w-full md:flex-row md:items-center md:gap-2"
             >
-              <span className={`label-caps ${today ? "!text-accent" : ""}`}>{shortWeekday(k)}</span>
-              <span className={`text-2xl font-light ${today ? "text-accent" : ""}`}>{dayOfMonth(k)}</span>
-              {today && <span className="ml-auto text-[10px] uppercase tracking-[0.2em] text-accent md:ml-0">Oggi</span>}
+              <span className="t-caption capitalize">{shortWeekday(k)}</span>
+              <span className={`font-display flex size-9 items-center justify-center rounded-full text-[22px] font-semibold tabular-nums ${today ? "bg-ink text-quartz-50" : ""}`}>{dayOfMonth(k)}</span>
             </button>
-            <DayContent events={events[k] ?? []} suggestions={suggestions[k] ?? []} loading={loading} onEvent={onEvent} onSuggestion={onSuggestion} />
+            <div className="min-w-0 flex-1 md:flex-none">
+              <DayContent events={events[k] ?? []} suggestions={suggestions[k] ?? []} loading={loading} onEvent={onEvent} onSuggestion={onSuggestion} />
+            </div>
           </section>
         );
       })}

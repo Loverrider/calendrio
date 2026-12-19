@@ -3,15 +3,15 @@ import { motion, type PanInfo } from "framer-motion";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
-import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
+import { ChevronLeftIcon, ChevronRightIcon, GearIcon, OrbitMark, PlusIcon } from "@/components/ui/quartz/Icons";
+import { QButton } from "@/components/ui/quartz/QButton";
 import { useIsDesktop } from "@/components/ui/useMedia";
 import { acceptSuggestion, dismissSuggestion, resumeSuggestions } from "@/lib/actions/suggestions";
 import type { PersonalEvent } from "@/lib/data/types";
 import { addDaysKey, addMonthsKey, monthGridRange, monthKeyOf, monthTitle, weekRangeTitle, weekStartKey } from "@/lib/dates";
 import type { SuggestionsResponse } from "@/lib/events/types";
 import type { Suggestion } from "@/lib/ranking";
-import { DaySheet } from "./DaySheet";
 import { EventSheet, type EventDraft } from "./EventSheet";
 import { eventsByDay, type View } from "./helpers";
 import { MonthView } from "./MonthView";
@@ -22,7 +22,6 @@ interface Props {
   events: PersonalEvent[];
   anchor: string;
   view: View;
-  viewExplicit: boolean;
   todayKey: string;
 }
 
@@ -39,7 +38,7 @@ const WARNINGS: Record<string, string> = {
   provider_error: "Suggerimenti temporaneamente non disponibili",
 };
 
-export function CalendarView({ events, anchor, view, viewExplicit, todayKey }: Props) {
+export function CalendarView({ events, anchor, view, todayKey }: Props) {
   const router = useRouter();
   const toast = useToast();
   const desktop = useIsDesktop();
@@ -59,10 +58,14 @@ export function CalendarView({ events, anchor, view, viewExplicit, todayKey }: P
     [router, view],
   );
 
-  // viewport grande senza ?v: vista mese (lato client, per evitare mismatch di idratazione)
-  useEffect(() => {
-    if (!viewExplicit && desktop && view === "week") go(anchor, "month", true);
-  }, [viewExplicit, desktop, view, anchor, go]);
+  // giorno selezionato (vista mese): riparte dall'anchor quando cambiano anchor o vista
+  const selKey = `${anchor}|${view}`;
+  const [pick, setPick] = useState<{ key: string; day: string } | null>(null);
+  const selected = pick?.key === selKey ? pick.day : anchor;
+  const selectDay = (k: string) => {
+    if (monthKeyOf(k) === monthKeyOf(anchor)) setPick({ key: selKey, day: k });
+    else go(k);
+  };
 
   // ---- suggerimenti (client-side) ----
   const [nonce, setNonce] = useState(0);
@@ -107,23 +110,18 @@ export function CalendarView({ events, anchor, view, viewExplicit, todayKey }: P
   }, [data, hidden]);
 
   // ---- sheet ----
-  const [dayKey, setDayKey] = useState<string | null>(null);
   const [draft, setDraft] = useState<EventDraft | null>(null);
   const [active, setActive] = useState<Suggestion | null>(null);
 
   const newEvent = (date?: string) => {
-    setDayKey(null);
-    setDraft({ event: null, date: date ?? (todayKey >= range.from && todayKey <= range.to ? todayKey : range.from) });
+    const fallback = view === "month" ? selected : todayKey >= range.from && todayKey <= range.to ? todayKey : range.from;
+    setDraft({ event: null, date: date ?? fallback });
   };
   const openEvent = (e: PersonalEvent) => {
     if (e.id.startsWith("tmp:")) return;
-    setDayKey(null);
     setDraft({ event: e, date: anchor });
   };
-  const openSuggestion = (s: Suggestion) => {
-    setDayKey(null);
-    setActive(s);
-  };
+  const openSuggestion = (s: Suggestion) => setActive(s);
 
   const accept = async (s: Suggestion) => {
     setActing(true);
@@ -219,7 +217,7 @@ export function CalendarView({ events, anchor, view, viewExplicit, todayKey }: P
     else if (e.key === "ArrowRight") shift(1);
   };
 
-  const title = monthTitle(anchor);
+  const title = monthTitle(anchor).replace(/^./, (c) => c.toUpperCase());
   const warning = data?.warning ? WARNINGS[data.warning] : null;
   const paused = data?.density.level === "paused";
 
@@ -230,60 +228,74 @@ export function CalendarView({ events, anchor, view, viewExplicit, todayKey }: P
       aria-busy={loading || acting}
       data-view={view}
       onKeyDown={onKeyDown}
-      className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-4 pb-32 pt-[max(1.5rem,env(safe-area-inset-top))] md:px-8"
+      className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-5 pb-32 pt-[max(1.25rem,env(safe-area-inset-top))] md:px-8"
     >
-      <header className="flex flex-col gap-4">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <p className="label-caps">Orbit</p>
-            <h1 className="mt-1 text-4xl font-light tracking-tight md:text-5xl" aria-live="polite">
-              {title}
-            </h1>
-            {view === "week" && <p className="mt-1 text-sm text-white/55">{weekRangeTitle(weekStartKey(anchor))}</p>}
+      <header className="flex flex-col gap-5">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 text-ink">
+            <OrbitMark className="size-7" />
+            <span className="font-display text-[20px] font-semibold leading-none tracking-[-0.01em]">Orbit</span>
           </div>
-          <Link href="/settings" aria-label="Impostazioni" className="focus-ring flex size-11 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-white/70 hover:bg-white/10">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
-            </svg>
+          <Link href="/settings" aria-label="Impostazioni" className="press q-focus flex size-11 items-center justify-center rounded-full border border-line bg-white/70 text-ink">
+            <GearIcon />
           </Link>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Button aria-label="Periodo precedente" onClick={() => shift(-1)} className="!px-0 size-11">
-              ‹
-            </Button>
-            <Button onClick={() => go(todayKey)}>Oggi</Button>
-            <Button aria-label="Periodo successivo" onClick={() => shift(1)} className="!px-0 size-11">
-              ›
-            </Button>
+        <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+          <div className="min-w-0">
+            <h1 className="t-display" aria-live="polite">
+              {title}
+            </h1>
+            {view === "week" && <p className="t-caption mt-1">{weekRangeTitle(weekStartKey(anchor))}</p>}
           </div>
-          <div role="group" aria-label="Vista" className="flex rounded-full border border-white/10 bg-white/[0.04] p-1">
-            {(["week", "month"] as const).map((v) => (
+          <div className="flex flex-wrap items-center justify-between gap-3 md:justify-end md:gap-4">
+            <div className="flex items-center gap-2">
               <button
-                key={v}
                 type="button"
-                aria-pressed={view === v}
-                onClick={() => go(anchor, v)}
-                className={`focus-ring min-h-11 rounded-full px-4 text-sm transition ${view === v ? "bg-white/15 text-ink" : "text-white/55 hover:text-ink"}`}
+                aria-label="Periodo precedente"
+                onClick={() => shift(-1)}
+                className="press q-focus flex size-11 items-center justify-center rounded-full border border-line bg-white/70 text-ink"
               >
-                {v === "week" ? "Settimana" : "Mese"}
+                <ChevronLeftIcon className="size-5" />
               </button>
-            ))}
+              <button type="button" onClick={() => go(todayKey)} className="press q-focus h-11 rounded-full border border-line bg-white/70 px-4 text-[15px] font-medium text-ink">
+                Oggi
+              </button>
+              <button
+                type="button"
+                aria-label="Periodo successivo"
+                onClick={() => shift(1)}
+                className="press q-focus flex size-11 items-center justify-center rounded-full border border-line bg-white/70 text-ink"
+              >
+                <ChevronRightIcon className="size-5" />
+              </button>
+            </div>
+            <div role="group" aria-label="Vista" className="flex gap-1 rounded-2xl bg-ink/[0.06] p-1">
+              {(["week", "month"] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={view === v}
+                  onClick={() => go(anchor, v)}
+                  className={`press q-focus min-h-11 rounded-xl px-3 text-sm font-semibold ${view === v ? "bg-white text-ink shadow-[0_1px_2px_rgb(29_27_25/0.12)]" : "text-ink-2"}`}
+                >
+                  {v === "week" ? "Settimana" : "Mese"}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </header>
 
       {paused && (
-        <div role="region" aria-label="Suggerimenti in pausa" className="glass flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-white/80">Suggerimenti in pausa — ne hai scartati molti. Li riattivo?</p>
-          <Button variant="primary" onClick={resume} disabled={acting}>
+        <div role="region" aria-label="Suggerimenti in pausa" className="quartz-card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="t-body">Suggerimenti in pausa: ne hai scartati molti.</p>
+          <QButton variant="secondary" onClick={resume} disabled={acting} className="h-11 shrink-0 px-5">
             Riattiva
-          </Button>
+          </QButton>
         </div>
       )}
-      {warning && <p className="text-xs text-white/45">{warning}</p>}
-      {current?.failed && <p className="text-xs text-white/45">Suggerimenti temporaneamente non disponibili</p>}
+      {warning && <p className="t-caption">{warning}</p>}
+      {current?.failed && <p className="t-caption">Suggerimenti temporaneamente non disponibili</p>}
 
       <motion.div
         drag={desktop ? false : "x"}
@@ -304,7 +316,18 @@ export function CalendarView({ events, anchor, view, viewExplicit, todayKey }: P
             onSuggestion={openSuggestion}
           />
         ) : (
-          <MonthView anchor={anchor} todayKey={todayKey} events={personalByDay} suggestions={suggestionsByDay} onOpenDay={setDayKey} />
+          <MonthView
+            anchor={anchor}
+            todayKey={todayKey}
+            selected={selected}
+            events={personalByDay}
+            suggestions={suggestionsByDay}
+            loading={loading}
+            onSelect={selectDay}
+            onNewEvent={newEvent}
+            onEvent={openEvent}
+            onSuggestion={openSuggestion}
+          />
         )}
       </motion.div>
 
@@ -312,21 +335,11 @@ export function CalendarView({ events, anchor, view, viewExplicit, todayKey }: P
         type="button"
         onClick={() => newEvent()}
         aria-label="Nuovo evento"
-        className="focus-ring fixed bottom-[max(1.5rem,env(safe-area-inset-bottom))] right-[max(1.5rem,env(safe-area-inset-right))] z-40 flex size-14 items-center justify-center rounded-full bg-accent text-3xl font-light text-[#05060a] shadow-[0_8px_40px_-8px_rgba(168,216,255,0.6)] transition hover:brightness-110"
+        className="press q-focus fixed bottom-[max(1.5rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] z-40 flex size-14 items-center justify-center rounded-full bg-ink text-quartz-50 shadow-[0_10px_30px_-10px_rgb(29_27_25/0.45)]"
       >
-        <span aria-hidden="true">+</span>
+        <PlusIcon className="size-6" />
       </button>
 
-      <DaySheet
-        dateKey={dayKey}
-        events={dayKey ? (personalByDay[dayKey] ?? []) : []}
-        suggestions={dayKey ? (suggestionsByDay[dayKey] ?? []) : []}
-        loading={loading}
-        onClose={() => setDayKey(null)}
-        onNewEvent={newEvent}
-        onEvent={openEvent}
-        onSuggestion={openSuggestion}
-      />
       <EventSheet draft={draft} onClose={() => setDraft(null)} onSaved={toast} />
       <SuggestionSheet suggestion={active} busy={acting} onClose={() => setActive(null)} onAccept={accept} onDismiss={dismiss} />
     </div>

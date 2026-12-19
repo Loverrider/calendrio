@@ -25,11 +25,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           {toast && (
             <motion.div
               key={toast.id}
-              initial={reduce ? { opacity: 0 } : { opacity: 0, y: -16 }}
+              initial={reduce ? { opacity: 0 } : { opacity: 0, y: -12 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              transition={reduce ? { duration: 0 } : { type: "spring", stiffness: 260, damping: 30 }}
-              className="glass rounded-full bg-[#0b0d14]/90 px-5 py-3 text-sm"
+              exit={reduce ? { opacity: 0 } : { opacity: 0, y: -12 }}
+              transition={{ duration: reduce ? 0.2 : 0.24, ease: [0.23, 1, 0.32, 1] }}
+              className="rounded-full bg-ink px-5 py-3 text-[15px] font-medium text-quartz-50 shadow-[0_10px_30px_-10px_rgb(29_27_25/0.45)]"
             >
               {toast.message}
             </motion.div>

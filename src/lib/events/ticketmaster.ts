@@ -1,10 +1,13 @@
 import "server-only";
 import { z } from "zod";
 import { localDateKey, romeMidnightIso } from "@/lib/dates";
-import { segmentIdsFor, topicKeysFromClassification } from "@/lib/topics";
-import type { EventProvider, EventQuery, ExternalEvent, ProviderResult } from "./types";
+import { defaultKindFor, type AttractionHit, type FollowCategory } from "@/lib/contracts";
+import { safeImageUrl } from "@/lib/suggest/image-url";
+import { segmentIdsFor, TM_SEGMENTS, topicKeysFromClassification } from "@/lib/topics";
+import type { AttractionEventQuery, AttractionQuery, EventProvider, EventQuery, ExternalEvent, ProviderResult } from "./types";
 
 const BASE = "https://app.ticketmaster.com/discovery/v2/events.json";
+const ATTRACTIONS_BASE = "https://app.ticketmaster.com/discovery/v2/attractions.json";
 
 const num = z.union([z.string(), z.number()]).optional();
 const named = z.object({ name: z.string().optional() }).passthrough().optional();
@@ -51,6 +54,20 @@ const tmResponse = z
     _embedded: z.object({ events: z.array(z.unknown()).optional() }).passthrough().optional(),
     page: z.object({ totalPages: z.number().optional() }).passthrough().optional(),
   })
+  .passthrough();
+
+const tmAttraction = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    images: z
+      .array(z.object({ url: z.string(), ratio: z.string().optional(), width: z.number().optional() }).passthrough())
+      .optional(),
+  })
+  .passthrough();
+
+const tmAttractionsResponse = z
+  .object({ _embedded: z.object({ attractions: z.array(z.unknown()).optional() }).passthrough().optional() })
   .passthrough();
 
 function toNum(v: string | number | undefined): number | null {
@@ -114,6 +131,27 @@ export function normalizeTicketmasterResponse(json: unknown): ExternalEvent[] {
   return out;
 }
 
+export function normalizeAttractionsResponse(json: unknown, category?: FollowCategory): AttractionHit[] {
+  const parsed = tmAttractionsResponse.safeParse(json);
+  if (!parsed.success) return [];
+  const out: AttractionHit[] = [];
+  const seen = new Set<string>();
+  const kind = category ? defaultKindFor(category) : "other";
+  for (const raw of parsed.data._embedded?.attractions ?? []) {
+    const r = tmAttraction.safeParse(raw);
+    if (!r.success) continue;
+    const a = r.data;
+    const name = a.name.trim();
+    if (!name || seen.has(a.id)) continue;
+    seen.add(a.id);
+    const images = [...(a.images ?? [])].sort((x, y) => (x.width ?? 0) - (y.width ?? 0));
+    // immagine piccola ma non minuscola: basta per un'anteprima
+    const image = images.find((i) => (i.width ?? 0) >= 100) ?? images[0];
+    out.push({ id: a.id, name, imageUrl: safeImageUrl(image?.url), subtitle: null, kind, source: "ticketmaster" });
+  }
+  return out;
+}
+
 export function createTicketmasterProvider(apiKey: string | undefined, fetchImpl: typeof fetch = fetch): EventProvider {
   return {
     name: "ticketmaster",
@@ -149,6 +187,51 @@ export function createTicketmasterProvider(apiKey: string | undefined, fetchImpl
       } catch (err) {
         console.warn("[orbit] ticketmaster provider_error:", err instanceof Error ? err.message : err);
         return { events: [...events.values()], warning: "provider_error" };
+      }
+    },
+    async searchAttractions(q: AttractionQuery): Promise<AttractionHit[]> {
+      if (!apiKey) return [];
+      try {
+        const params = new URLSearchParams({
+          apikey: apiKey,
+          keyword: q.keyword,
+          segmentId: TM_SEGMENTS[q.category],
+          size: "8",
+          locale: "*",
+        });
+        const res = await fetchImpl(`${ATTRACTIONS_BASE}?${params}`, { next: { revalidate: 3600 } } as RequestInit);
+        if (!res.ok) throw new Error(`Ticketmaster HTTP ${res.status}`);
+        return normalizeAttractionsResponse(await res.json(), q.category).slice(0, 8);
+      } catch (err) {
+        console.warn("[orbit] ticketmaster attractions error:", err instanceof Error ? err.message : err);
+        return [];
+      }
+    },
+    async searchByAttraction(q: AttractionEventQuery): Promise<ProviderResult> {
+      if (!apiKey) return { events: [], warning: "missing_api_key" };
+      try {
+        const params = new URLSearchParams({
+          apikey: apiKey,
+          latlong: `${q.lat.toFixed(2)},${q.lng.toFixed(2)}`,
+          radius: String(Math.ceil(q.radiusKm)),
+          unit: "km",
+          startDateTime: `${localDateKey(q.from)}T00:00:00Z`,
+          endDateTime: `${localDateKey(q.to)}T23:59:59Z`,
+          size: "50",
+          sort: "date,asc",
+          locale: "*",
+        });
+        if (q.attractionId) params.set("attractionId", q.attractionId);
+        else params.set("keyword", q.keyword);
+        const res = await fetchImpl(`${BASE}?${params}`, { next: { revalidate: 3600 } } as RequestInit);
+        if (res.status === 429) return { events: [], warning: "rate_limited" };
+        if (!res.ok) throw new Error(`Ticketmaster HTTP ${res.status}`);
+        const json: unknown = await res.json();
+        tmResponse.parse(json);
+        return { events: normalizeTicketmasterResponse(json) };
+      } catch (err) {
+        console.warn("[orbit] ticketmaster provider_error:", err instanceof Error ? err.message : err);
+        return { events: [], warning: "provider_error" };
       }
     },
   };

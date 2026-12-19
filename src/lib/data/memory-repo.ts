@@ -2,12 +2,16 @@ import "server-only";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { Feedback, OnboardingInput, PersonalEvent, PersonalEventInput, Profile, Repo } from "./types";
+import type { Follow, FollowInput } from "@/lib/contracts";
+import { safeImageUrl } from "@/lib/suggest/image-url";
+import type { AlertAction, Feedback, OnboardingInput, PersonalEvent, PersonalEventInput, Profile, Repo } from "./types";
 
 interface State {
   profile: Profile;
   events: PersonalEvent[];
   feedback: Feedback[];
+  follows: Follow[];
+  alertStates: { alertId: string; action: AlertAction }[];
 }
 
 const DEMO_ID = "00000000-0000-4000-8000-000000000001";
@@ -21,6 +25,9 @@ function fresh(): State {
     profile: {
       id: DEMO_ID,
       displayName: "Demo",
+      firstName: null,
+      lastName: null,
+      birthDate: null,
       homeLat: null,
       homeLng: null,
       homeLabel: null,
@@ -30,14 +37,22 @@ function fresh(): State {
     },
     events: [],
     feedback: [],
+    follows: [],
+    alertStates: [],
   };
 }
 
 function load(): State {
-  if (g.__orbitMemState) return g.__orbitMemState;
+  if (g.__orbitMemState) {
+    // lo stato in memoria può venire da una versione precedente del modulo (ricarica a caldo)
+    g.__orbitMemState.follows ??= [];
+    g.__orbitMemState.alertStates ??= [];
+    return g.__orbitMemState;
+  }
   let state = fresh();
   try {
-    state = { ...state, ...JSON.parse(fs.readFileSync(dbFile(), "utf8")) };
+    const saved = JSON.parse(fs.readFileSync(dbFile(), "utf8"));
+    state = { ...state, ...saved, profile: { ...state.profile, ...saved.profile } };
   } catch {
     // nessun file o file corrotto: si riparte da zero
   }
@@ -53,6 +68,29 @@ function persist(s: State) {
 export function resetMemoryRepo() {
   g.__orbitMemState = fresh();
   persist(g.__orbitMemState);
+}
+
+/** Copia di un "segui"; i db.json salvati prima di immagine/sottotitolo/tipo ricevono i valori predefiniti. */
+function withDefaults(f: Follow): Follow {
+  return { ...f, imageUrl: safeImageUrl(f.imageUrl), subtitle: f.subtitle ?? null, kind: f.kind ?? "other" };
+}
+
+function addFollowTo(s: State, f: FollowInput): Follow {
+  const name = f.name.trim();
+  const existing = s.follows.find((x) => x.category === f.category && x.name.toLowerCase() === name.toLowerCase());
+  if (existing) return existing;
+  const created: Follow = {
+    id: randomUUID(),
+    category: f.category,
+    name,
+    externalId: f.externalId,
+    imageUrl: f.imageUrl,
+    subtitle: f.subtitle,
+    kind: f.kind,
+    createdAt: new Date().toISOString(),
+  };
+  s.follows.push(created);
+  return created;
 }
 
 export function createMemoryRepo(): Repo {
@@ -72,6 +110,54 @@ export function createMemoryRepo(): Repo {
         onboardedAt: s.profile.onboardedAt ?? new Date().toISOString(),
         interests: [...new Set(p.interests)],
       };
+      persist(s);
+    },
+    async completeOnboarding(p) {
+      const s = load();
+      s.profile = {
+        ...s.profile,
+        displayName: p.firstName,
+        firstName: p.firstName,
+        lastName: p.lastName,
+        birthDate: p.birthDate,
+        homeLat: p.homeLat,
+        homeLng: p.homeLng,
+        homeLabel: p.homeLabel,
+        radiusKm: p.radiusKm,
+        onboardedAt: s.profile.onboardedAt ?? new Date().toISOString(),
+        interests: [...new Set(p.interests)],
+      };
+      s.follows = [];
+      for (const f of p.follows) addFollowTo(s, f);
+      persist(s);
+    },
+    async saveIdentity(p) {
+      const s = load();
+      s.profile = { ...s.profile, displayName: p.firstName, firstName: p.firstName, lastName: p.lastName, birthDate: p.birthDate };
+      persist(s);
+    },
+    async listFollows() {
+      return load().follows.map(withDefaults);
+    },
+    async addFollow(f) {
+      const s = load();
+      const r = addFollowTo(s, f);
+      persist(s);
+      return withDefaults(r);
+    },
+    async removeFollow(id) {
+      const s = load();
+      s.follows = s.follows.filter((f) => f.id !== id);
+      persist(s);
+    },
+    async listAlertStates() {
+      return load().alertStates.map((a) => ({ ...a }));
+    },
+    async setAlertState(alertId, action) {
+      const s = load();
+      const i = s.alertStates.findIndex((a) => a.alertId === alertId);
+      if (i === -1) s.alertStates.push({ alertId, action });
+      else s.alertStates[i] = { alertId, action };
       persist(s);
     },
     async listEvents(fromIso, toIso) {

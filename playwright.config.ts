@@ -19,7 +19,7 @@ export default defineConfig({
     url: "http://localhost:3110/api/health",
     reuseExistingServer: false,
     timeout: 300_000,
-    env: { MOCK_PROVIDERS: "1", ORBIT_MOCK_DATA_DIR: dataDir },
+    env: { MOCK_PROVIDERS: "1", SUGGEST_SOURCES: "off", ORBIT_MOCK_DATA_DIR: dataDir },
   },
   projects: [
     { name: "desktop", use: { ...devices["Desktop Chrome"] } },

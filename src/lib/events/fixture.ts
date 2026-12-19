@@ -1,6 +1,7 @@
-import { eachDayKey, localDateKey, romeMidnightIso } from "@/lib/dates";
+import { defaultKindFor, FOLLOW_CATEGORIES, type AttractionHit, type FollowCategory } from "@/lib/contracts";
+import { addDaysKey, eachDayKey, localDateKey, romeMidnightIso } from "@/lib/dates";
 import { TOPICS } from "@/lib/topics";
-import type { EventProvider, EventQuery, ExternalEvent, ProviderResult } from "./types";
+import type { AttractionEventQuery, AttractionQuery, EventProvider, EventQuery, ExternalEvent, ProviderResult } from "./types";
 
 interface Leaf {
   key: string;
@@ -94,6 +95,82 @@ function make(q: EventQuery, dayKey: string, n: number, leaf: Leaf): ExternalEve
   };
 }
 
+/** Nomi INVENTATI per la modalità demo: non corrispondono a persone o squadre reali. */
+const FAKE_ATTRACTIONS: Record<FollowCategory, string[]> = {
+  music: ["Le Lucciole Elettriche", "Marta Venti", "I Cani del Porto", "Duo Brina", "Orchestra del Tramonto", "Nebbia Rossa"],
+  sport: ["AC Navigli", "Pallacanestro Lambro", "Volley Club Ticinese", "Tennis Club Brera", "Atletica Rogoredo"],
+  arts: ["Compagnia del Molo", "Giulia Rimbalzi (comica)", "Teatro dei Venti Fogli", "Balletto Luce Nord"],
+  film: ["Rassegna Corti di Brera", "Cineclub Darsena", "Festival Pellicola Viva"],
+};
+
+const FIXTURE_SUBTITLE: Record<FollowCategory, string> = {
+  music: "Artista · demo",
+  sport: "Squadra · demo",
+  arts: "Spettacolo · demo",
+  film: "Cinema · demo",
+};
+
+function slug(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function categoryOf(name: string, hint?: FollowCategory): FollowCategory {
+  if (hint) return hint;
+  const n = name.toLowerCase();
+  return FOLLOW_CATEGORIES.find((c) => FAKE_ATTRACTIONS[c].some((x) => x.toLowerCase() === n)) ?? "music";
+}
+
+const ATTRACTION_TITLE: Record<FollowCategory, (name: string) => string> = {
+  music: (n) => `${n} dal vivo`,
+  sport: (n) => `${n} in campo`,
+  arts: (n) => `${n} in scena`,
+  film: (n) => n,
+};
+
+/** 1–2 eventi deterministici (dal nome) entro 0.3 x raggio, tra +5 e +60 giorni da `q.from`. */
+function attractionEvents(q: AttractionEventQuery): ExternalEvent[] {
+  const name = q.keyword.trim();
+  const category = categoryOf(name, q.category);
+  const seed = hash(name.toLowerCase());
+  const count = 1 + (seed % 2);
+  const today = localDateKey(q.from);
+  const last = localDateKey(q.to);
+  const events: ExternalEvent[] = [];
+  for (let n = 0; n < count; n++) {
+    const h = hash(`${name.toLowerCase()}#${n}`);
+    const dayKey = addDaysKey(today, 5 + (h % 36) + n * 15);
+    if (dayKey > last) continue;
+    const id = `fx-attr-${slug(name) || "x"}-${n}`;
+    const bearing = ((h % 3600) / 3600) * 2 * Math.PI;
+    const dist = Math.max(0.5, 0.3 * q.radiusKm * (0.3 + (((h >>> 8) % 1000) / 1000) * 0.7));
+    const hour = 19 + (h % 3);
+    const startsAt = `${dayKey}T${String(hour).padStart(2, "0")}:00:00${romeMidnightIso(dayKey).slice(-6)}`;
+    events.push({
+      id,
+      source: "fixture",
+      title: ATTRACTION_TITLE[category](name),
+      startsAt,
+      allDay: false,
+      localDate: localDateKey(startsAt),
+      venueName: VENUES[h % VENUES.length],
+      city: "Demo",
+      lat: q.lat + (dist * Math.cos(bearing)) / 111.32,
+      lng: q.lng + (dist * Math.sin(bearing)) / (111.32 * Math.cos((q.lat * Math.PI) / 180)),
+      url: `https://example.com/e/${id}`,
+      imageUrl: null,
+      topicKeys: [category],
+      priceMin: 15 + (h % 6) * 5,
+      currency: "EUR",
+    });
+  }
+  return events;
+}
+
 export function createFixtureProvider(): EventProvider {
   return {
     name: "fixture",
@@ -109,6 +186,19 @@ export function createFixtureProvider(): EventProvider {
         }
       }
       return { events };
+    },
+    async searchAttractions(q: AttractionQuery): Promise<AttractionHit[]> {
+      const keyword = q.keyword.trim();
+      const needle = keyword.toLowerCase();
+      const kind = defaultKindFor(q.category);
+      const hits: AttractionHit[] = FAKE_ATTRACTIONS[q.category]
+        .filter((n) => n.toLowerCase().includes(needle))
+        .slice(0, 8)
+        .map((name) => ({ id: `fx-attr-${slug(name)}`, name, imageUrl: null, subtitle: FIXTURE_SUBTITLE[q.category], kind, source: "fixture" }));
+      return hits.length ? hits : [{ id: null, name: keyword, imageUrl: null, subtitle: null, kind, source: "fixture" }];
+    },
+    async searchByAttraction(q: AttractionEventQuery): Promise<ProviderResult> {
+      return { events: attractionEvents(q) };
     },
   };
 }

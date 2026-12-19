@@ -1,6 +1,8 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Feedback, OnboardingInput, PersonalEvent, PersonalEventInput, Profile, Repo } from "./types";
+import type { Follow, FollowInput } from "@/lib/contracts";
+import { safeImageUrl } from "@/lib/suggest/image-url";
+import type { AlertAction, Feedback, OnboardingInput, PersonalEvent, PersonalEventInput, Profile, Repo } from "./types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const ok = <T>(r: { data: T; error: { message: string } | null }): T => {
@@ -19,6 +21,26 @@ const toEvent = (r: any): PersonalEvent => ({
   color: r.color,
   source: r.source,
   sourceExternalId: r.source_external_id,
+});
+
+const toFollow = (r: any): Follow => ({
+  id: r.id,
+  category: r.category,
+  name: r.name,
+  externalId: r.external_id,
+  imageUrl: safeImageUrl(r.image_url),
+  subtitle: r.subtitle ?? null,
+  kind: r.kind ?? "other",
+  createdAt: r.created_at,
+});
+
+const followRow = (f: FollowInput) => ({
+  category: f.category,
+  name: f.name,
+  external_id: f.externalId,
+  image_url: f.imageUrl,
+  subtitle: f.subtitle,
+  kind: f.kind,
 });
 
 const fromEvent = (e: Partial<PersonalEventInput>) => {
@@ -51,6 +73,9 @@ export function createSupabaseRepo(supabase: SupabaseClient): Repo {
       return {
         id: p.id,
         displayName: p.display_name,
+        firstName: p.first_name ?? null,
+        lastName: p.last_name ?? null,
+        birthDate: p.birth_date ?? null,
         homeLat: p.home_lat,
         homeLng: p.home_lng,
         homeLabel: p.home_label,
@@ -77,6 +102,88 @@ export function createSupabaseRepo(supabase: SupabaseClient): Repo {
       if (keys.length) {
         ok(await supabase.from("user_interests").insert(keys.map((k) => ({ user_id: uid, topic_key: k }))));
       }
+    },
+    async completeOnboarding(p) {
+      const uid = await userId();
+      const existing: any = ok(await supabase.from("profiles").select("onboarded_at").eq("id", uid).maybeSingle());
+      ok(
+        await supabase.from("profiles").upsert({
+          id: uid,
+          display_name: p.firstName,
+          first_name: p.firstName,
+          last_name: p.lastName,
+          birth_date: p.birthDate,
+          home_lat: p.homeLat,
+          home_lng: p.homeLng,
+          home_label: p.homeLabel,
+          radius_km: p.radiusKm,
+          onboarded_at: existing?.onboarded_at ?? new Date().toISOString(),
+        }),
+      );
+      ok(await supabase.from("user_interests").delete().eq("user_id", uid));
+      const keys = [...new Set(p.interests)];
+      if (keys.length) {
+        ok(await supabase.from("user_interests").insert(keys.map((k) => ({ user_id: uid, topic_key: k }))));
+      }
+      ok(await supabase.from("follows").delete().eq("user_id", uid));
+      if (p.follows.length) {
+        ok(
+          await supabase
+            .from("follows")
+            .insert(p.follows.map((f) => ({ user_id: uid, ...followRow(f) }))),
+        );
+      }
+    },
+    async saveIdentity(p) {
+      const uid = await userId();
+      ok(
+        await supabase
+          .from("profiles")
+          .update({ display_name: p.firstName, first_name: p.firstName, last_name: p.lastName, birth_date: p.birthDate })
+          .eq("id", uid),
+      );
+    },
+    async listFollows() {
+      const rows: any[] = ok(await supabase.from("follows").select("*").order("created_at")) ?? [];
+      return rows.map(toFollow);
+    },
+    async addFollow(f: FollowInput) {
+      const name = f.name.trim();
+      const find = async (): Promise<Follow | null> => {
+        const rows: any[] = ok(await supabase.from("follows").select("*").eq("category", f.category)) ?? [];
+        const hit = rows.find((r) => String(r.name).toLowerCase() === name.toLowerCase());
+        return hit ? toFollow(hit) : null;
+      };
+      const existing = await find();
+      if (existing) return existing;
+      const res = await supabase
+        .from("follows")
+        .insert({ user_id: await userId(), ...followRow({ ...f, name }) })
+        .select()
+        .single();
+      if (res.error) {
+        // inserimento concorrente dello stesso nome (indice univoco)
+        if ((res.error as { code?: string }).code === "23505") {
+          const again = await find();
+          if (again) return again;
+        }
+        throw new Error(res.error.message);
+      }
+      return toFollow(res.data);
+    },
+    async removeFollow(id) {
+      ok(await supabase.from("follows").delete().eq("id", id));
+    },
+    async listAlertStates() {
+      const rows: any[] = ok(await supabase.from("alert_states").select("alert_id, action")) ?? [];
+      return rows.map((r) => ({ alertId: r.alert_id as string, action: r.action as AlertAction }));
+    },
+    async setAlertState(alertId, action) {
+      ok(
+        await supabase
+          .from("alert_states")
+          .upsert({ user_id: await userId(), alert_id: alertId, action, created_at: new Date().toISOString() }, { onConflict: "user_id,alert_id" }),
+      );
     },
     async listEvents(fromIso, toIso) {
       const rows: any[] = ok(

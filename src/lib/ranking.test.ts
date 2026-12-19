@@ -13,7 +13,7 @@ const many = (nDis: number, nAcc: number, ago = 1) => [
   ...Array.from({ length: nAcc }, (_, i) => fb("accepted", ago + i * 0.01, null, `a${i}`)),
 ];
 
-const profile: Profile = { id: "u", displayName: null, homeLat: 45.4642, homeLng: 9.19, homeLabel: "Milano", radiusKm: 50, onboardedAt: "2026-01-01T00:00:00Z", interests: ["music.techno", "sport"] };
+const profile: Profile = { id: "u", displayName: null, firstName: null, lastName: null, birthDate: null, homeLat: 45.4642, homeLng: 9.19, homeLabel: "Milano", radiusKm: 50, onboardedAt: "2026-01-01T00:00:00Z", interests: ["music.techno", "sport"] };
 let n = 0;
 const ev = (o: Partial<ExternalEvent> = {}): ExternalEvent => ({
   id: `e${++n}`, source: "fixture", title: "T", startsAt: "2026-12-19T19:00:00Z", allDay: false, localDate: "2026-12-19",
