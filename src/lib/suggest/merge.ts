@@ -9,7 +9,7 @@ const PREFERRED: Partial<Record<FollowCategory, AttractionHit["source"]>> = { mu
 /**
  * Unisce i risultati di più fonti: stesso nome normalizzato = un solo risultato, con l'id Ticketmaster,
  * l'immagine migliore e un sottotitolo. Ordine: corrispondenza esatta, poi inizia con la ricerca, poi il resto
- * (stabile rispetto all'ordine di arrivo). Massimo 8.
+ * (stabile rispetto all'ordine di arrivo); per la musica prima i nomi che corrispondono, ordinati per fan. Massimo 8.
  */
 export function mergeHits(hits: AttractionHit[], query: string, category: FollowCategory): AttractionHit[] {
   const preferred = PREFERRED[category];
@@ -33,6 +33,7 @@ export function mergeHits(hits: AttractionHit[], query: string, category: Follow
     const main = ordered[0];
     const withImage = ordered.find((h) => h.imageUrl);
     const tm = group.find((h) => h.id);
+    const fans = Math.max(0, ...group.map((h) => h.fans ?? 0));
     merged.push({
       id: tm?.id ?? null,
       name: main.name,
@@ -40,6 +41,7 @@ export function mergeHits(hits: AttractionHit[], query: string, category: Follow
       subtitle: ordered.find((h) => h.subtitle)?.subtitle ?? null,
       kind: main.kind,
       source: withImage?.source ?? main.source,
+      ...(fans > 0 ? { fans } : {}),
     });
   }
 
@@ -52,9 +54,22 @@ export function mergeHits(hits: AttractionHit[], query: string, category: Follow
     if (n.split(" ").some((w) => w.startsWith(q))) return 2;
     return 3;
   };
+
+  // Musica: prima i nomi che corrispondono alla ricerca, e tra questi chi ha più fan.
+  // Gli artisti "simili" che Deezer aggiunge (altro nome) vengono dopo; se nessun nome
+  // corrisponde (ricerca scritta male, "simbaru") decide solo il numero di fan.
+  const tokens = q.split(" ").filter(Boolean);
+  const compactQ = q.replace(/ /g, "");
+  const matches = (h: AttractionHit) => {
+    const n = normalizeName(h.name);
+    const words = n.split(" ");
+    return tokens.every((t) => words.some((w) => w.startsWith(t))) || n.replace(/ /g, "").startsWith(compactQ);
+  };
+  const byFans = category === "music";
+
   return merged
-    .map((h, i) => ({ h, i, r: rank(h) }))
-    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((h, i) => ({ h, i, r: rank(h), m: byFans && !matches(h) ? 1 : 0, f: byFans ? (h.fans ?? 0) : 0 }))
+    .sort((a, b) => a.m - b.m || b.f - a.f || a.r - b.r || a.i - b.i)
     .map((x) => x.h)
     .slice(0, MAX_SUGGESTIONS);
 }

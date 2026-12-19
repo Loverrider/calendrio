@@ -69,6 +69,7 @@ describe("deezer", () => {
       subtitle: "Artista · 4,1\u00a0Mln fan",
       kind: "artist",
       source: "deezer",
+      fans: 4_100_000,
     });
     // pochi fan ma nome uguale alla ricerca: resta; immagine di un host non consentito: scartata
     expect(hits[2].imageUrl).toBeNull();
@@ -84,7 +85,7 @@ describe("deezer", () => {
     const u = urlOf(f);
     expect(u.origin + u.pathname).toBe("https://api.deezer.com/search/artist");
     expect(u.searchParams.get("q")).toBe("radio head & co");
-    expect(u.searchParams.get("limit")).toBe("10");
+    expect(u.searchParams.get("limit")).toBe("25");
     const init = (f.mock.calls[0] as unknown as [string, RequestInit & { next: { revalidate: number } }])[1];
     expect(init.next.revalidate).toBe(86_400);
     expect(init.signal).toBeInstanceOf(AbortSignal);
@@ -241,6 +242,30 @@ describe("mergeHits", () => {
     const names = (q: string, ...n: string[]) => mergeHits(n.map((name) => hit({ name })), q, "music").map((h) => h.name);
     expect(names("muse", "The Muse", "Museum", "Muse", "Muse Tribute")).toEqual(["Muse", "Museum", "Muse Tribute", "The Muse"]);
   });
+  it("musica: tra i nomi che corrispondono vince chi ha più fan, gli artisti simili dopo", () => {
+    const music = (q: string, ...h: [string, number][]) =>
+      mergeHits(h.map(([name, fans]) => hit({ name, fans, source: "deezer", kind: "artist" })), q, "music").map((x) => x.name);
+    // "simba": il nome esatto ha pochi fan, SIMBA LA RUE ne ha di più e passa davanti
+    expect(music("simba", ["Simba", 959], ["22simba", 891], ["SIMBA LA RUE", 25_844])).toEqual(["SIMBA LA RUE", "Simba", "22simba"]);
+    // nome completo: l'artista cercato prima, poi i simili anche se più seguiti
+    expect(music("simba la rue", ["Baby Gang", 110_562], ["SIMBA LA RUE", 25_844], ["Paky", 37_417])).toEqual(["SIMBA LA RUE", "Baby Gang", "Paky"]);
+    // senza spazi: "simbalarue" corrisponde a "SIMBA LA RUE"
+    expect(music("simbalarue", ["Baby Gang", 110_562], ["SIMBA LA RUE", 25_844])[0]).toBe("SIMBA LA RUE");
+    // scritto male, nessun nome corrisponde: decide il numero di fan
+    expect(music("simbaru", ["Sembari +", 3390], ["SIMBA LA RUE", 25_844], ["Simba Musical", 1342])).toEqual(["SIMBA LA RUE", "Sembari +", "Simba Musical"]);
+  });
+  it("musica: i fan arrivano anche quando Ticketmaster e Deezer si uniscono", () => {
+    const [m] = mergeHits(
+      [hit({ id: "TM9", name: "Simba La Rue", source: "ticketmaster", kind: "artist" }), hit({ name: "SIMBA LA RUE", source: "deezer", kind: "artist", fans: 25_844 })],
+      "simba",
+      "music",
+    );
+    expect(m).toMatchObject({ id: "TM9", name: "SIMBA LA RUE", fans: 25_844 });
+  });
+  it("altre categorie: l'ordine non usa i fan", () => {
+    const names = mergeHits([hit({ name: "Inter Club", fans: 900 }), hit({ name: "Inter" })], "inter", "sport").map((h) => h.name);
+    expect(names).toEqual(["Inter", "Inter Club"]);
+  });
   it("massimo 8", () => {
     const many = Array.from({ length: 20 }, (_, i) => hit({ name: `Band ${i}` }));
     expect(mergeHits(many, "band", "music")).toHaveLength(8);
@@ -260,7 +285,7 @@ describe("suggestFollows", () => {
     const tm = vi.fn(async () => [hit({ id: "K1", name: "Radiohead", source: "ticketmaster", kind: "artist" })]);
     const r = await suggestFollows({ query: "radiohe", category: "music", ticketmaster: tm, fetchImpl: asFetch(f) });
     expect(tm).toHaveBeenCalledWith("radiohe");
-    expect(r).toEqual([{ id: "K1", name: "Radiohead", imageUrl: "https://cdn-images.dzcdn.net/r.jpg", subtitle: "Artista · 4,1\u00a0Mln fan", kind: "artist", source: "deezer" }]);
+    expect(r).toEqual([{ id: "K1", name: "Radiohead", imageUrl: "https://cdn-images.dzcdn.net/r.jpg", subtitle: "Artista · 4,1\u00a0Mln fan", kind: "artist", source: "deezer", fans: 4_100_000 }]);
   });
   it("una fonte che fallisce o un Ticketmaster che lancia non rompono il resto", async () => {
     const f = route({ "api.deezer.com": { data: [{ id: 1, name: "Muse", nb_fan: 9_000 }] } });

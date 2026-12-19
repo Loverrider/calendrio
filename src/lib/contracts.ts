@@ -44,6 +44,8 @@ export interface AttractionHit {
   subtitle: string | null;
   kind: FollowKind;
   source: "ticketmaster" | "deezer" | "thesportsdb" | "wikipedia" | "fixture";
+  /** Fan su Deezer (solo musica): chi ne ha di più compare prima. */
+  fans?: number;
 }
 
 /** Un evento di qualcuno che l'utente segue, entro il suo raggio, non ancora visto. */

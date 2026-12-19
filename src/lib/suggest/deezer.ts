@@ -46,6 +46,7 @@ export function mapDeezer(json: unknown, query: string): AttractionHit[] {
         subtitle: nb > 0 ? `Artista · ${formatFans(nb)} fan` : "Artista",
         kind: "artist",
         source: "deezer",
+        fans: nb,
       },
     });
   }
@@ -53,7 +54,7 @@ export function mapDeezer(json: unknown, query: string): AttractionHit[] {
 }
 
 export async function searchDeezer(query: string, fetchImpl: typeof fetch): Promise<AttractionHit[]> {
-  const params = new URLSearchParams({ q: query, limit: "10" });
+  const params = new URLSearchParams({ q: query, limit: "25" });
   const json = await getJson(`${BASE}?${params}`, response, fetchImpl);
   return json ? mapDeezer(json, query) : [];
 }
